@@ -1,6 +1,8 @@
-//! The provided formatters: formatting bytes and buffers, separators and the constructors and
-//! `From` conversions that set them, `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and
-//! the trait bounds (`Send`, `Unpin`, object safety, `Box` and `Arc`).
+//! The provided formatters: formatting bytes and buffers (every byte value, as before they rendered
+//! a buffer at once), separators and the constructors and `From` conversions that set them,
+//! `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`, `Unpin`,
+//! object safety, `Box` and `Arc`). Also the trait's provided `format_buffer`, and its forwarding
+//! through `Box` and `Arc`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -295,6 +297,19 @@ fn format_byte() {
 }
 
 #[test]
+fn every_byte_value() {
+    assert_renders_like_format(LowercaseHexadecimalFormatter::new, |byte| {
+        format!("{byte:02x}")
+    });
+    assert_renders_like_format(UppercaseHexadecimalFormatter::new, |byte| {
+        format!("{byte:02X}")
+    });
+    assert_renders_like_format(DecimalFormatter::new, |byte| format!("{byte}"));
+    assert_renders_like_format(OctalFormatter::new, |byte| format!("{byte:03o}"));
+    assert_renders_like_format(BinaryFormatter::new, |byte| format!("{byte:08b}"));
+}
+
+#[test]
 fn edge_cases() {
     let formatter = DecimalFormatter::new_default();
 
@@ -461,6 +476,42 @@ fn box_and_arc_forward_format_buffer() {
 
     let arc_trait: Arc<dyn BufferFormatter + Sync> = Arc::new(LengthFormatter);
     assert_eq!(arc_trait.format_buffer(&[0x01, 0x02]), "2 bytes");
+}
+
+/// Implements only the required methods, so its `format_buffer` is the trait's default. Zero renders
+/// as nothing, so a test can tell that the separator still goes on both sides of it.
+struct DefaultFormatBufferFormatter(&'static str);
+
+impl BufferFormatter for DefaultFormatBufferFormatter {
+    fn get_separator(&self) -> &str {
+        self.0
+    }
+
+    fn format_byte(&self, byte: &u8) -> String {
+        match byte {
+            0 => String::new(),
+            _ => byte.to_string(),
+        }
+    }
+}
+
+#[test]
+fn default_format_buffer() {
+    // The formatted bytes joined by the separator: nothing before the first or after the last.
+    let formatter = DefaultFormatBufferFormatter(":");
+    assert_eq!(formatter.format_buffer(&[]), "");
+    assert_eq!(formatter.format_buffer(&[7]), "7");
+    assert_eq!(formatter.format_buffer(&[1, 22, 255]), "1:22:255");
+    assert_eq!(formatter.format_buffer(&[0, 1, 0]), ":1:");
+
+    assert_eq!(
+        DefaultFormatBufferFormatter("").format_buffer(&[1, 22]),
+        "122"
+    );
+    assert_eq!(
+        DefaultFormatBufferFormatter(" -> ").format_buffer(&[1, 22]),
+        "1 -> 22"
+    );
 }
 
 #[test]
@@ -647,6 +698,55 @@ fn display_with_special_characters() {
     let output = format!("{}", formatter);
     // Should contain the escaped or properly formatted unicode
     assert!(output.contains("separator:"));
+}
+
+/// Asserts that the formatters `new` makes render every byte value, alone and in a buffer, as
+/// `expected` does: the `format!` call each provided formatter made per byte before they rendered a
+/// buffer into one `String`. The buffer is checked with separators of every kind the rendering
+/// treats apart: none, one byte, longer ASCII, and not ASCII (`→`).
+fn assert_renders_like_format<F>(new: impl Fn(Option<&str>) -> F, expected: impl Fn(u8) -> String)
+where
+    F: BufferFormatter + Sync,
+    Box<F>: BufferFormatter,
+{
+    for formatter in wrapped(|| new(None)) {
+        for byte in 0..=u8::MAX {
+            assert_eq!(formatter.format_byte(&byte), expected(byte));
+            assert_eq!(formatter.format_buffer(&[byte]), expected(byte));
+        }
+        assert_eq!(formatter.format_buffer(&[]), "");
+    }
+
+    let every_byte: Vec<u8> = (0..=u8::MAX).collect();
+    for separator in ["", ":", " ", ", ", " -> ", "→"] {
+        let rendered = every_byte
+            .iter()
+            .map(|&byte| expected(byte))
+            .collect::<Vec<String>>()
+            .join(separator);
+        for formatter in wrapped(|| new(Some(separator))) {
+            assert_eq!(formatter.get_separator(), separator);
+            assert_eq!(
+                formatter.format_buffer(&every_byte),
+                rendered,
+                "separator {separator:?}"
+            );
+        }
+    }
+}
+
+/// The formatter `make` returns, as it is, in a `Box` and in an `Arc`, each behind a
+/// `Box<dyn BufferFormatter>`: a call goes through the trait object's forwarding, then the wrapper's.
+fn wrapped<F>(make: impl Fn() -> F) -> [Box<dyn BufferFormatter>; 3]
+where
+    F: BufferFormatter + Sync,
+    Box<F>: BufferFormatter,
+{
+    [
+        Box::new(make()),
+        Box::new(Box::new(make())),
+        Box::new(Arc::new(make())),
+    ]
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
