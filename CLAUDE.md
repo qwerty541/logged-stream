@@ -65,9 +65,16 @@ and its record, which for a read or write is formatted lazily: only when a filte
   characters instead. Don't go back to a `format!` or a `String` per byte. `format_byte` goes
   through the same `render`, so the two cannot disagree, and `tests::buffer_formatter::every_byte_value`
   pins every byte value, through every wrapper and with each kind of separator, against the
-  `format!` specs they replaced. A formatter that wraps another, the macro's `Box<$name>` impl
-  included, must forward `format_buffer`: without it every buffer silently falls back to the slow
-  default, and since the output is the same, no test notices.
+  `format!` specs they replaced. A record keeps its message's capacity for as long as a logger keeps
+  the record, so the rendering reserves room for `WIDTH` digits per byte and a separator only
+  between bytes (`capacity`, pinned by `reserves_no_separator_after_the_last_byte`), then shrinks
+  the result to fit, which does nothing but for decimal; the trait's default `format_buffer` shrinks
+  too (`capacity_fits_the_rendering`, `default_format_buffer`). A formatter that wraps another must
+  forward `format_buffer`, or every buffer silently falls back to the slow default with the same
+  output. The crate's own wrappers, `Box<dyn BufferFormatter>`, `Arc<T>` and the macro's
+  `Box<$name>`, share one forwarding body, `forward_buffer_formatter!`, which
+  `box_and_arc_forward_format_buffer` tests with an override that changes the output; keep them on
+  it rather than writing the methods out by hand.
 - **Filters:** `DefaultFilter` (accepts all), `EventKindFilter` (allow-list of kinds),
   `AllFilter`/`AnyFilter` (combine `Box<dyn EventFilter>`; empty `AllFilter` is `true`,
   empty `AnyFilter` is `false`).
@@ -127,8 +134,8 @@ tests, docs, and the changelog.
   behavior) in that module's test file under `src/tests/`. `Box` support differs per trait: a
   filter gets it from the generic impl (a per-type impl would be E0119); a logger needs its own
   `impl Logger for Box<NewLogger>`, as the provided ones have; a formatter built with
-  `define_formatter!` gets one from the macro, while a hand-written one must add it, forwarding
-  every method, `format_buffer` included.
+  `define_formatter!` gets one from the macro, while a hand-written one must add it with
+  `forward_buffer_formatter!`, which forwards every method, `format_buffer` included.
 - **Test layout:** the unit tests are one crate-level module, `crate::tests`, declared in
   [lib.rs](src/lib.rs) as `#[cfg(test)] mod tests;` — the layout `logged_tcp_proxy` uses too.
   [src/tests/mod.rs](src/tests/mod.rs) holds only the `//!` docs of the whole module and the
