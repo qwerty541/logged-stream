@@ -55,7 +55,7 @@ _Transparent logging wrapper for any synchronous or asynchronous Rust IO stream 
 -   **Drop-in.** Same trait in, same trait out — wrapping a stream leaves the surrounding code unchanged.
 -   **Sync and async.** Works with `std::io` `Read`/`Write` streams and `tokio` `AsyncRead`/`AsyncWrite` streams alike.
 -   **Replaceable parts.** Formatting, filtering and log output are each a public trait — use a built-in, or implement the trait yourself if none fits your needs.
--   **Cheap rejection.** Reads and writes are formatted lazily. A read that the filter rejects by its kind or its raw bytes, as `EventKindFilter` does, costs about as much as the read itself: about 0.09 µs instead of about 0.72 ms for 8 KiB (`cargo bench --bench stream` on an Intel Core i5-8265U laptop). Filters that judge the formatted text, and records that a logger discards (for example `ConsoleLogger` below the active log level), still pay for formatting.
+-   **Cheap rejection.** Reads and writes are formatted lazily. A read that the filter rejects by its kind or its raw bytes, as `EventKindFilter` does, costs about as much as the read itself: about 0.09 µs instead of about 20 µs for 8 KiB (`cargo bench --bench stream` on an Intel Core i5-8265U laptop). Filters that judge the formatted text, and records that a logger discards (for example `ConsoleLogger` below the active log level), still pay for formatting.
 -   **Small and safe.** A small dependency set and no `unsafe` code.
 
 `LoggedStream` is deliberately a skeleton: it wires together four replaceable parts — the IO object you wrap, plus a formatter, a filter and a logger. Each event flows through them as `event -> Formatter -> Filter -> Logger`, with the formatter running lazily; see [Architecture](#architecture) for how they fit together, and [Custom implementations](#custom-implementations) to write your own.
@@ -298,6 +298,8 @@ impl BufferFormatter for AsciiFormatter {
     }
 }
 ```
+
+The provided `format_buffer` calls `format_byte` for every byte and puts your separator between the results, so it allocates a `String` per byte. If your formatter handles a lot of traffic, also override `format_buffer` to render the whole buffer into one `String`, as the built-in formatters do. A formatter that wraps another should forward `format_buffer` to it, or every buffer goes through the per-byte default, however fast the wrapped formatter is.
 
 A filter's `check` receives an `Event` and judges whichever part of it fits: the record exactly as it would be logged (`Event::record`), which is the simplest to write against, or the raw bytes of a read or write (`Event::bytes`), which spares the formatting of every read and write the filter rejects. [`custom-filters.rs`](./examples/custom-filters.rs) shows both.
 

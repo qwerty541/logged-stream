@@ -24,6 +24,21 @@ const fn generate_array() -> [u8; TEST_ARRAY_LENGTH] {
 
 const FORMATTING_TEST_VALUES: &[u8] = &generate_array();
 
+/// Implements only the required methods, so its `format_buffer` is the trait's provided one, which
+/// calls `format_byte`, here one `format!`, for every byte: what a custom formatter costs unless it
+/// overrides `format_buffer`, next to the provided formatters, which do.
+struct DefaultFormatBuffer;
+
+impl BufferFormatter for DefaultFormatBuffer {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: &u8) -> String {
+        format!("{byte:02x}")
+    }
+}
+
 fn criterion_benchmark(c: &mut Criterion) {
     let lowercase_hexadecimal = LowercaseHexadecimalFormatter::new_default();
 
@@ -53,6 +68,10 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     c.bench_function("BinaryFormatter", move |b| {
         b.iter(|| binary.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("DefaultFormatBuffer", move |b| {
+        b.iter(|| DefaultFormatBuffer.format_buffer(FORMATTING_TEST_VALUES))
     });
 }
 

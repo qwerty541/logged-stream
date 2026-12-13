@@ -1,6 +1,8 @@
-//! The provided formatters: formatting bytes and buffers, separators and the constructors and
-//! `From` conversions that set them, `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and
-//! the trait bounds (`Send`, `Unpin`, object safety, `Box` and `Arc`).
+//! The provided formatters: formatting bytes and buffers (every byte value, as before they rendered
+//! a buffer at once), separators and the constructors and `From` conversions that set them,
+//! `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`, `Unpin`,
+//! object safety, `Box` and `Arc`). Also the trait's provided `format_buffer`, and its forwarding
+//! through `Box` and `Arc`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -10,6 +12,7 @@ use crate::DecimalFormatter;
 use crate::LowercaseHexadecimalFormatter;
 use crate::OctalFormatter;
 use crate::UppercaseHexadecimalFormatter;
+use crate::buffer_formatter::capacity;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::thread;
@@ -295,6 +298,65 @@ fn format_byte() {
 }
 
 #[test]
+fn every_byte_value() {
+    assert_renders_like_format(LowercaseHexadecimalFormatter::new, |byte| {
+        format!("{byte:02x}")
+    });
+    assert_renders_like_format(UppercaseHexadecimalFormatter::new, |byte| {
+        format!("{byte:02X}")
+    });
+    assert_renders_like_format(DecimalFormatter::new, |byte| format!("{byte}"));
+    assert_renders_like_format(OctalFormatter::new, |byte| format!("{byte:03o}"));
+    assert_renders_like_format(BinaryFormatter::new, |byte| format!("{byte:08b}"));
+}
+
+#[test]
+fn reserves_no_separator_after_the_last_byte() {
+    // What the rendering reserves before it shrinks the result to fit: room for each byte's digits,
+    // and for a separator between each two bytes. Room for one more separator would cost a long
+    // separator's length for nothing, and a reallocation to shrink it again.
+    assert_eq!(capacity(0, 2, 1_000), 0);
+    assert_eq!(capacity(1, 2, 1_000), 2);
+    assert_eq!(capacity(2, 2, 1_000), 1_004);
+    assert_eq!(capacity(3, 8, 1), 26);
+}
+
+#[test]
+fn capacity_fits_the_rendering() {
+    // A record keeps its message's capacity for as long as a logger keeps the record, so a buffer
+    // keeps only what it renders to: no room for a separator after the last byte, which matters for
+    // a long one, and for decimal none for the places its numbers leave unused, which matters for
+    // small ones. A few bytes more are fine, as an allocator may round up. Of the long separators,
+    // one takes the path for ASCII separators, and one the path for the others.
+    let ascii = "-".repeat(1_000);
+    let not_ascii = "→".repeat(400);
+    let zeros = [0; 1_000];
+    let buffers: [&[u8]; 3] = [&[0xab], &[1, 22, 255], &zeros];
+    for separator in ["", ":", ascii.as_str(), not_ascii.as_str()] {
+        let formatters: [Box<dyn BufferFormatter>; 5] = [
+            Box::new(LowercaseHexadecimalFormatter::new(Some(separator))),
+            Box::new(UppercaseHexadecimalFormatter::new(Some(separator))),
+            Box::new(DecimalFormatter::new(Some(separator))),
+            Box::new(OctalFormatter::new(Some(separator))),
+            Box::new(BinaryFormatter::new(Some(separator))),
+        ];
+        for formatter in &formatters {
+            for buffer in buffers {
+                let formatted = formatter.format_buffer(buffer);
+                assert!(
+                    formatted.capacity() - formatted.len() <= 16,
+                    "{} bytes reserved for the {} of {} bytes, separator {} bytes",
+                    formatted.capacity(),
+                    formatted.len(),
+                    buffer.len(),
+                    separator.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn edge_cases() {
     let formatter = DecimalFormatter::new_default();
 
@@ -461,6 +523,48 @@ fn box_and_arc_forward_format_buffer() {
 
     let arc_trait: Arc<dyn BufferFormatter + Sync> = Arc::new(LengthFormatter);
     assert_eq!(arc_trait.format_buffer(&[0x01, 0x02]), "2 bytes");
+}
+
+/// Implements only the required methods, so its `format_buffer` is the trait's default. Zero renders
+/// as nothing, so a test can tell that the separator still goes on both sides of it.
+struct DefaultFormatBufferFormatter(&'static str);
+
+impl BufferFormatter for DefaultFormatBufferFormatter {
+    fn get_separator(&self) -> &str {
+        self.0
+    }
+
+    fn format_byte(&self, byte: &u8) -> String {
+        match byte {
+            0 => String::new(),
+            _ => byte.to_string(),
+        }
+    }
+}
+
+#[test]
+fn default_format_buffer() {
+    // The formatted bytes joined by the separator: nothing before the first or after the last.
+    let formatter = DefaultFormatBufferFormatter(":");
+    assert_eq!(formatter.format_buffer(&[]), "");
+    assert_eq!(formatter.format_buffer(&[7]), "7");
+    assert_eq!(formatter.format_buffer(&[1, 22, 255]), "1:22:255");
+    assert_eq!(formatter.format_buffer(&[0, 1, 0]), ":1:");
+
+    assert_eq!(
+        DefaultFormatBufferFormatter("").format_buffer(&[1, 22]),
+        "122"
+    );
+    assert_eq!(
+        DefaultFormatBufferFormatter(" -> ").format_buffer(&[1, 22]),
+        "1 -> 22"
+    );
+
+    // Grown as it goes, the string is shrunk at the end, so that a logger keeping the record does
+    // not keep unused capacity: 4,199 bytes would otherwise sit in about twice that.
+    let formatted = formatter.format_buffer(&[1; 2_100]);
+    assert_eq!(formatted.len(), 4_199);
+    assert!(formatted.capacity() - formatted.len() <= 16);
 }
 
 #[test]
@@ -647,6 +751,55 @@ fn display_with_special_characters() {
     let output = format!("{}", formatter);
     // Should contain the escaped or properly formatted unicode
     assert!(output.contains("separator:"));
+}
+
+/// Asserts that the formatters `new` makes render every byte value, alone and in a buffer, as
+/// `expected` does: the `format!` call each provided formatter made per byte before they rendered a
+/// buffer into one `String`. The buffer is checked with separators of every kind the rendering
+/// treats apart: none, one byte, longer ASCII, and not ASCII (`→`).
+fn assert_renders_like_format<F>(new: impl Fn(Option<&str>) -> F, expected: impl Fn(u8) -> String)
+where
+    F: BufferFormatter + Sync,
+    Box<F>: BufferFormatter,
+{
+    for formatter in wrapped(|| new(None)) {
+        for byte in 0..=u8::MAX {
+            assert_eq!(formatter.format_byte(&byte), expected(byte));
+            assert_eq!(formatter.format_buffer(&[byte]), expected(byte));
+        }
+        assert_eq!(formatter.format_buffer(&[]), "");
+    }
+
+    let every_byte: Vec<u8> = (0..=u8::MAX).collect();
+    for separator in ["", ":", " ", ", ", " -> ", "→"] {
+        let rendered = every_byte
+            .iter()
+            .map(|&byte| expected(byte))
+            .collect::<Vec<String>>()
+            .join(separator);
+        for formatter in wrapped(|| new(Some(separator))) {
+            assert_eq!(formatter.get_separator(), separator);
+            assert_eq!(
+                formatter.format_buffer(&every_byte),
+                rendered,
+                "separator {separator:?}"
+            );
+        }
+    }
+}
+
+/// The formatter `make` returns, as it is, in a `Box` and in an `Arc`, each behind a
+/// `Box<dyn BufferFormatter>`: a call goes through the trait object's forwarding, then the wrapper's.
+fn wrapped<F>(make: impl Fn() -> F) -> [Box<dyn BufferFormatter>; 3]
+where
+    F: BufferFormatter + Sync,
+    Box<F>: BufferFormatter,
+{
+    [
+        Box::new(make()),
+        Box::new(Box::new(make())),
+        Box::new(Arc::new(make())),
+    ]
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////

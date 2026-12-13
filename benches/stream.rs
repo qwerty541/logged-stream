@@ -2,21 +2,21 @@
 //!
 //! Reads and writes are formatted lazily, so a read that the filter rejects without asking for the
 //! formatted record costs about as much as the read itself, while one that has to be formatted pays
-//! for the formatter (one allocation per byte with the provided formatters). The `_formatted` cases
-//! use filters that ask for the formatted record (`Event::record`), which is also what every
-//! rejected read cost before formatting became lazy.
+//! for the formatter. The `_formatted` cases use filters that ask for the formatted record
+//! (`Event::record`), which is also what every rejected read went through before formatting became
+//! lazy.
 //!
-//! Typical times on a laptop (Intel Core i5-8265U, stable Rust 1.98), per read:
+//! Typical times on a laptop (Intel Core i5-8265U, stable Rust 1.100), per read:
 //!
-//! | Case                       | 64 B   | 8 KiB    |
-//! | -------------------------- | ------ | -------- |
-//! | `baseline`                 | 2 ns   | 0.09 µs  |
-//! | `reject_by_kind`           | 4 ns   | 0.09 µs  |
-//! | `reject_by_kind_formatted` | 6 µs   | 0.72 ms  |
-//! | `accept`                   | 6 µs   | 0.73 ms  |
+//! | Case                       | 64 B   | 8 KiB   |
+//! | -------------------------- | ------ | ------- |
+//! | `baseline`                 | 2 ns   | 0.09 µs |
+//! | `reject_by_kind`           | 4 ns   | 0.09 µs |
+//! | `reject_by_kind_formatted` | 0.2 µs | 20 µs   |
+//! | `accept`                   | 0.2 µs | 20 µs   |
 //!
 //! Absolute times vary with the machine and its load; the gap between formatted and unformatted
-//! rejection (three to four orders of magnitude) does not.
+//! rejection (about fifty times for 64 bytes, two hundred times for 8 KiB) does not.
 
 use criterion::BenchmarkGroup;
 use criterion::BenchmarkId;
