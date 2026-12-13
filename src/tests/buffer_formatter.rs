@@ -12,6 +12,7 @@ use crate::DecimalFormatter;
 use crate::LowercaseHexadecimalFormatter;
 use crate::OctalFormatter;
 use crate::UppercaseHexadecimalFormatter;
+use crate::buffer_formatter::capacity;
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::thread;
@@ -310,6 +311,52 @@ fn every_byte_value() {
 }
 
 #[test]
+fn reserves_no_separator_after_the_last_byte() {
+    // What the rendering reserves before it shrinks the result to fit: room for each byte's digits,
+    // and for a separator between each two bytes. Room for one more separator would cost a long
+    // separator's length for nothing, and a reallocation to shrink it again.
+    assert_eq!(capacity(0, 2, 1_000), 0);
+    assert_eq!(capacity(1, 2, 1_000), 2);
+    assert_eq!(capacity(2, 2, 1_000), 1_004);
+    assert_eq!(capacity(3, 8, 1), 26);
+}
+
+#[test]
+fn capacity_fits_the_rendering() {
+    // A record keeps its message's capacity for as long as a logger keeps the record, so a buffer
+    // keeps only what it renders to: no room for a separator after the last byte, which matters for
+    // a long one, and for decimal none for the places its numbers leave unused, which matters for
+    // small ones. A few bytes more are fine, as an allocator may round up. Of the long separators,
+    // one takes the path for ASCII separators, and one the path for the others.
+    let ascii = "-".repeat(1_000);
+    let not_ascii = "→".repeat(400);
+    let zeros = [0; 1_000];
+    let buffers: [&[u8]; 3] = [&[0xab], &[1, 22, 255], &zeros];
+    for separator in ["", ":", ascii.as_str(), not_ascii.as_str()] {
+        let formatters: [Box<dyn BufferFormatter>; 5] = [
+            Box::new(LowercaseHexadecimalFormatter::new(Some(separator))),
+            Box::new(UppercaseHexadecimalFormatter::new(Some(separator))),
+            Box::new(DecimalFormatter::new(Some(separator))),
+            Box::new(OctalFormatter::new(Some(separator))),
+            Box::new(BinaryFormatter::new(Some(separator))),
+        ];
+        for formatter in &formatters {
+            for buffer in buffers {
+                let formatted = formatter.format_buffer(buffer);
+                assert!(
+                    formatted.capacity() - formatted.len() <= 16,
+                    "{} bytes reserved for the {} of {} bytes, separator {} bytes",
+                    formatted.capacity(),
+                    formatted.len(),
+                    buffer.len(),
+                    separator.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn edge_cases() {
     let formatter = DecimalFormatter::new_default();
 
@@ -512,6 +559,12 @@ fn default_format_buffer() {
         DefaultFormatBufferFormatter(" -> ").format_buffer(&[1, 22]),
         "1 -> 22"
     );
+
+    // Grown as it goes, the string is shrunk at the end, so that a logger keeping the record does
+    // not keep unused capacity: 4,199 bytes would otherwise sit in about twice that.
+    let formatted = formatter.format_buffer(&[1; 2_100]);
+    assert_eq!(formatted.len(), 4_199);
+    assert!(formatted.capacity() - formatted.len() <= 16);
 }
 
 #[test]

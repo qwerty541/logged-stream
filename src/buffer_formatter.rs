@@ -67,44 +67,44 @@ pub trait BufferFormatter: Send + 'static {
             }
             formatted.push_str(&self.format_byte(byte));
         }
+        // Growing as it goes can leave up to half of the capacity unused, and a logger that keeps
+        // the record would keep that too.
+        formatted.shrink_to_fit();
         formatted
     }
 }
 
+// The body of a `BufferFormatter` impl that forwards every method to `**self`. The impls for
+// `Box<dyn BufferFormatter>`, for `Arc<T>` and for the `Box` of each provided formatter all use it,
+// so that none of them can lose `format_buffer`: a wrapper without it would fall back to the provided
+// implementation, dropping the wrapped formatter's override, which for the provided formatters
+// changes nothing but the speed. `box_and_arc_forward_format_buffer` tests it with an override that
+// changes the output.
+macro_rules! forward_buffer_formatter {
+    () => {
+        #[inline]
+        fn get_separator(&self) -> &str {
+            (**self).get_separator()
+        }
+
+        #[inline]
+        fn format_byte(&self, byte: &u8) -> String {
+            (**self).format_byte(byte)
+        }
+
+        #[inline]
+        fn format_buffer(&self, buffer: &[u8]) -> String {
+            (**self).format_buffer(buffer)
+        }
+    };
+}
+
 impl BufferFormatter for Box<dyn BufferFormatter> {
-    #[inline]
-    fn get_separator(&self) -> &str {
-        (**self).get_separator()
-    }
-
-    #[inline]
-    fn format_byte(&self, byte: &u8) -> String {
-        (**self).format_byte(byte)
-    }
-
-    // Forwarded too, so that a formatter overriding it keeps its override once boxed.
-    #[inline]
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        (**self).format_buffer(buffer)
-    }
+    forward_buffer_formatter!();
 }
 
 impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
-    #[inline]
-    fn get_separator(&self) -> &str {
-        (**self).get_separator()
-    }
-
-    #[inline]
-    fn format_byte(&self, byte: &u8) -> String {
-        (**self).format_byte(byte)
-    }
-
-    // Forwarded too, so that a formatter overriding it keeps its override in an `Arc`.
-    #[inline]
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        (**self).format_buffer(buffer)
-    }
+    forward_buffer_formatter!();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -119,8 +119,10 @@ impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
 /// disagree. Besides allocating once, it avoids copies whose length is known only at run time: each
 /// is a `memcpy` call, which would cost about as much per byte as everything else together. So a
 /// byte's digits are copied as one fixed-size array and then cut back to their length, and a one-byte
-/// separator, such as the default `:`, is pushed as a byte. The capacity it reserves can exceed the
-/// result by one separator, and for decimal by up to two places per byte.
+/// separator, such as the default `:`, is pushed as a byte. The result keeps no spare capacity, which
+/// a logger that keeps the record would keep too: room is reserved for `WIDTH` places per byte and a
+/// separator between each two bytes, which is the exact length for every formatter but decimal, and
+/// a decimal result is shrunk to fit afterwards.
 #[inline]
 fn render<const WIDTH: usize>(
     buffer: &[u8],
@@ -135,21 +137,25 @@ fn render<const WIDTH: usize>(
         rendered.extend_from_slice(&digits[usize::from(byte)]);
         rendered.truncate(rendered.len() - WIDTH + length(byte));
     };
-    let rendered = match *separator.as_bytes() {
-        [] => join(buffer, WIDTH, |_| {}, push_digits),
+    let mut rendered = match *separator.as_bytes() {
+        [] => join(buffer, WIDTH, 0, |_| {}, push_digits),
         [separator_byte] => join(
             buffer,
-            WIDTH + 1,
+            WIDTH,
+            1,
             |rendered| rendered.push(separator_byte),
             push_digits,
         ),
         _ => join(
             buffer,
-            WIDTH + separator.len(),
+            WIDTH,
+            separator.len(),
             |rendered| rendered.extend_from_slice(separator.as_bytes()),
             push_digits,
         ),
     };
+    // Does nothing when the digits filled all the room, as they always do but for decimal.
+    rendered.shrink_to_fit();
     String::from_utf8(rendered).expect("ASCII digits joined by an ASCII separator are valid UTF-8")
 }
 
@@ -163,7 +169,7 @@ fn render_chars<const WIDTH: usize>(
     digits: &'static [[u8; WIDTH]; 256],
     length: impl Fn(u8) -> usize,
 ) -> String {
-    let mut rendered = String::with_capacity(buffer.len() * (WIDTH + separator.len()));
+    let mut rendered = String::with_capacity(capacity(buffer.len(), WIDTH, separator.len()));
     for (index, &byte) in buffer.iter().enumerate() {
         if index > 0 {
             rendered.push_str(separator);
@@ -172,19 +178,23 @@ fn render_chars<const WIDTH: usize>(
             rendered.push(char::from(digit));
         }
     }
+    rendered.shrink_to_fit();
     rendered
 }
 
-/// Pushes the digits of every byte of `buffer` with `push_digits`, and calls `push_separator` between
-/// two bytes, into a buffer with room for `capacity_per_byte` bytes per byte.
+/// Pushes the digits of every byte of `buffer` with `push_digits`, at most `width` of them, and calls
+/// `push_separator`, which pushes `separator_length` bytes, between two bytes. The buffer is allocated
+/// once with room for all of it, decimal's copy of three places before the cut included: every byte
+/// before that copy took three places at most.
 #[inline]
 fn join(
     buffer: &[u8],
-    capacity_per_byte: usize,
+    width: usize,
+    separator_length: usize,
     push_separator: impl Fn(&mut Vec<u8>),
     push_digits: impl Fn(&mut Vec<u8>, u8),
 ) -> Vec<u8> {
-    let mut rendered = Vec::with_capacity(buffer.len() * capacity_per_byte);
+    let mut rendered = Vec::with_capacity(capacity(buffer.len(), width, separator_length));
     let mut bytes = buffer.iter();
     if let Some(&first) = bytes.next() {
         push_digits(&mut rendered, first);
@@ -194,6 +204,16 @@ fn join(
         }
     }
     rendered
+}
+
+/// Room for the renderings of `count` bytes, `width` bytes each at most, with a separator of
+/// `separator_length` bytes between each two: there is none before the first or after the last.
+///
+/// `pub(crate)` so that `tests::buffer_formatter` can check it: a result's capacity does not show
+/// what was reserved for it, since the result is shrunk to fit.
+#[inline]
+pub(crate) fn capacity(count: usize, width: usize, separator_length: usize) -> usize {
+    count * width + count.saturating_sub(1) * separator_length
 }
 
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -336,22 +356,7 @@ macro_rules! define_formatter {
         }
 
         impl BufferFormatter for Box<$name> {
-            #[inline]
-            fn get_separator(&self) -> &str {
-                (**self).get_separator()
-            }
-
-            #[inline]
-            fn format_byte(&self, byte: &u8) -> String {
-                (**self).format_byte(byte)
-            }
-
-            // Forwarded too, or a boxed formatter would fall back to the trait's default, which
-            // allocates a `String` per byte.
-            #[inline]
-            fn format_buffer(&self, buffer: &[u8]) -> String {
-                (**self).format_buffer(buffer)
-            }
+            forward_buffer_formatter!();
         }
 
         impl Default for $name {
