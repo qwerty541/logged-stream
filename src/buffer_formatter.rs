@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::slice;
 use std::sync::Arc;
 
 const DEFAULT_SEPARATOR: &str = ":";
@@ -19,13 +18,47 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// # Performance
 ///
-/// The provided [`format_buffer`] calls [`format_byte`] for every byte, so it allocates a [`String`]
-/// for each of them, at a cost of tens of nanoseconds per byte. The formatters in this crate override
-/// [`format_buffer`] to render the whole buffer into a single [`String`] instead, which with the
-/// default separator is about thirty times faster (`cargo bench --bench buffer-formatter`). If your
-/// formatter handles a lot of traffic, override [`format_buffer`] as well. If it wraps another
-/// formatter, forward [`format_buffer`] to it, as the implementations for `Box` and `Arc` do;
-/// otherwise every buffer goes through the provided implementation, however fast the wrapped one is.
+/// [`format_buffer`] runs for every read and write that is logged, so on a busy stream its cost
+/// adds up. Build the result in a single [`String`] rather than formatting every byte into a
+/// [`String`] of its own and joining them: the formatters in this crate render each buffer into
+/// one [`String`], allocated once, and with the default separator that is about 30 to 45 times as
+/// fast as joining a `format!` per byte (`cargo bench --bench buffer-formatter`). Reserve the
+/// result's length up front when you know it, as the example below does: a logger that keeps
+/// records, such as [`MemoryStorageLogger`], keeps their messages' spare capacity too.
+///
+/// # Examples
+///
+/// A formatter that renders each byte as `0x`-prefixed hexadecimal, with a separator of its own:
+///
+/// ```
+/// use logged_stream::BufferFormatter;
+/// use std::fmt::Write;
+///
+/// struct PrefixedHexadecimalFormatter {
+///     separator: String,
+/// }
+///
+/// impl BufferFormatter for PrefixedHexadecimalFormatter {
+///     fn format_buffer(&self, buffer: &[u8]) -> String {
+///         // Four characters per byte, and a separator between each two.
+///         let separators = buffer.len().saturating_sub(1) * self.separator.len();
+///         let mut formatted = String::with_capacity(4 * buffer.len() + separators);
+///         for (index, byte) in buffer.iter().enumerate() {
+///             if index > 0 {
+///                 formatted.push_str(&self.separator);
+///             }
+///             // Writes into `formatted` without a `String` of its own.
+///             write!(formatted, "{byte:#04x}").expect("writing to a String does not fail");
+///         }
+///         formatted
+///     }
+/// }
+///
+/// let formatter = PrefixedHexadecimalFormatter {
+///     separator: String::from(" "),
+/// };
+/// assert_eq!(formatter.format_buffer(&[0x16, 0x03, 0x01]), "0x16 0x03 0x01");
+/// ```
 ///
 /// # Wrapping in an `Arc`
 ///
@@ -37,74 +70,28 @@ const DEFAULT_SEPARATOR: &str = ":";
 /// `Arc<dyn BufferFormatter>` does **not** implement `BufferFormatter`.
 ///
 /// [`format_buffer`]: BufferFormatter::format_buffer
-/// [`format_byte`]: BufferFormatter::format_byte
 /// [`LoggedStream`]: crate::LoggedStream
+/// [`MemoryStorageLogger`]: crate::MemoryStorageLogger
 /// [`EventFilter::check`]: crate::EventFilter::check
 /// [`Event::record`]: crate::Event::record
 pub trait BufferFormatter: Send + 'static {
-    /// This method returns a separator which will be inserted between bytes during [`format_buffer`] method call.
-    /// It should be implemented manually.
-    ///
-    /// [`format_buffer`]: BufferFormatter::format_buffer
-    fn get_separator(&self) -> &str;
-
-    /// This method accepts one byte from the buffer and formats it into a [`String`]. It should be implemented
-    /// manually.
-    fn format_byte(&self, byte: &u8) -> String;
-
-    /// This method accepts a buffer of bytes and formats it into a [`String`]. Its provided implementation calls
-    /// [`format_byte`] for every byte and puts the separator between the results. Override it to render the
-    /// buffer without a [`String`] per byte, as the formatters in this crate do; see
-    /// [Performance](BufferFormatter#performance).
-    ///
-    /// [`format_byte`]: BufferFormatter::format_byte
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        let separator = self.get_separator();
-        let mut formatted = String::new();
-        for (index, byte) in buffer.iter().enumerate() {
-            if index > 0 {
-                formatted.push_str(separator);
-            }
-            formatted.push_str(&self.format_byte(byte));
-        }
-        // Growing as it goes can leave up to half of the capacity unused, and a logger that keeps
-        // the record would keep that too.
-        formatted.shrink_to_fit();
-        formatted
-    }
-}
-
-// The body of a `BufferFormatter` impl that forwards every method to `**self`. The impls for
-// `Box<dyn BufferFormatter>`, for `Arc<T>` and for the `Box` of each provided formatter all use it,
-// so that none of them can lose `format_buffer`: a wrapper without it would fall back to the provided
-// implementation, dropping the wrapped formatter's override, which for the provided formatters
-// changes nothing but the speed. `box_and_arc_forward_format_buffer` tests it with an override that
-// changes the output.
-macro_rules! forward_buffer_formatter {
-    () => {
-        #[inline]
-        fn get_separator(&self) -> &str {
-            (**self).get_separator()
-        }
-
-        #[inline]
-        fn format_byte(&self, byte: &u8) -> String {
-            (**self).format_byte(byte)
-        }
-
-        #[inline]
-        fn format_buffer(&self, buffer: &[u8]) -> String {
-            (**self).format_buffer(buffer)
-        }
-    };
+    /// Formats `buffer`, the bytes of one read or write, into the message of its record: the text
+    /// you see in the log.
+    fn format_buffer(&self, buffer: &[u8]) -> String;
 }
 
 impl BufferFormatter for Box<dyn BufferFormatter> {
-    forward_buffer_formatter!();
+    #[inline]
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        (**self).format_buffer(buffer)
+    }
 }
 
 impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
-    forward_buffer_formatter!();
+    #[inline]
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        (**self).format_buffer(buffer)
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -115,12 +102,12 @@ impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
 /// between bytes. `digits[byte]` holds the digits of `byte` left-aligned in `WIDTH` places, and
 /// `length(byte)` says how many of those places they fill.
 ///
-/// The provided formatters use it for both `format_byte` and `format_buffer`, so the two cannot
-/// disagree. Besides allocating once, it avoids copies whose length is known only at run time: each
-/// is a `memcpy` call, which would cost about as much per byte as everything else together. So a
-/// byte's digits are copied as one fixed-size array and then cut back to their length, and a one-byte
-/// separator, such as the default `:`, is pushed as a byte. The result keeps no spare capacity, which
-/// a logger that keeps the record would keep too: room is reserved for `WIDTH` places per byte and a
+/// Each provided formatter's `format_buffer` calls it with that formatter's table. Besides
+/// allocating once, it avoids copies whose length is known only at run time: each is a `memcpy`
+/// call, which would cost about as much per byte as everything else together. So a byte's digits
+/// are copied as one fixed-size array and then cut back to their length, and a one-byte separator,
+/// such as the default `:`, is pushed as a byte. The result keeps no spare capacity, which a logger
+/// that keeps the record would keep too: room is reserved for `WIDTH` places per byte and a
 /// separator between each two bytes, which is the exact length for every formatter but decimal, and
 /// a decimal result is shrunk to fit afterwards.
 #[inline]
@@ -336,19 +323,15 @@ macro_rules! define_formatter {
                     separator: Cow::Borrowed(DEFAULT_SEPARATOR),
                 }
             }
+
+            /// Returns the separator this formatter puts between the bytes of a buffer.
+            #[inline]
+            pub fn get_separator(&self) -> &str {
+                &self.separator
+            }
         }
 
         impl BufferFormatter for $name {
-            #[inline]
-            fn get_separator(&self) -> &str {
-                &self.separator
-            }
-
-            #[inline]
-            fn format_byte(&self, byte: &u8) -> String {
-                render(slice::from_ref(byte), "", &$digits, $length)
-            }
-
             #[inline]
             fn format_buffer(&self, buffer: &[u8]) -> String {
                 render(buffer, &self.separator, &$digits, $length)
@@ -356,7 +339,10 @@ macro_rules! define_formatter {
         }
 
         impl BufferFormatter for Box<$name> {
-            forward_buffer_formatter!();
+            #[inline]
+            fn format_buffer(&self, buffer: &[u8]) -> String {
+                (**self).format_buffer(buffer)
+            }
         }
 
         impl Default for $name {

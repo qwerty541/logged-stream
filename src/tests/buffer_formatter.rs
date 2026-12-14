@@ -1,8 +1,8 @@
-//! The provided formatters: formatting bytes and buffers (every byte value, as before they rendered
-//! a buffer at once), separators and the constructors and `From` conversions that set them,
-//! `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`, `Unpin`,
-//! object safety, `Box` and `Arc`). Also the trait's provided `format_buffer`, and its forwarding
-//! through `Box` and `Arc`.
+//! The provided formatters: formatting buffers (every byte value, alone and in a buffer, as before
+//! they rendered a buffer at once), separators and the constructors and `From` conversions that set
+//! them, `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`,
+//! `Unpin`, object safety, `Box` and `Arc`). Also the forwarding of `format_buffer` through `Box`
+//! and `Arc`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -274,30 +274,6 @@ fn from_option_string() {
 }
 
 #[test]
-fn format_byte() {
-    // Test individual byte formatting
-    let decimal = DecimalFormatter::new_default();
-    let octal = OctalFormatter::new_default();
-    let uppercase_hex = UppercaseHexadecimalFormatter::new_default();
-    let lowercase_hex = LowercaseHexadecimalFormatter::new_default();
-    let binary = BinaryFormatter::new_default();
-
-    let byte = 255u8;
-    assert_eq!(decimal.format_byte(&byte), "255");
-    assert_eq!(octal.format_byte(&byte), "377");
-    assert_eq!(uppercase_hex.format_byte(&byte), "FF");
-    assert_eq!(lowercase_hex.format_byte(&byte), "ff");
-    assert_eq!(binary.format_byte(&byte), "11111111");
-
-    let byte = 0u8;
-    assert_eq!(decimal.format_byte(&byte), "0");
-    assert_eq!(octal.format_byte(&byte), "000");
-    assert_eq!(uppercase_hex.format_byte(&byte), "00");
-    assert_eq!(lowercase_hex.format_byte(&byte), "00");
-    assert_eq!(binary.format_byte(&byte), "00000000");
-}
-
-#[test]
 fn every_byte_value() {
     assert_renders_like_format(LowercaseHexadecimalFormatter::new, |byte| {
         format!("{byte:02x}")
@@ -411,6 +387,16 @@ fn clone() {
 }
 
 #[test]
+fn get_separator_through_box_and_arc() {
+    // `get_separator` is a method of each provided formatter, not of the trait, and a `Box` or an
+    // `Arc` of one still reaches it.
+    let boxed = Box::new(BinaryFormatter::new(Some("|")));
+    assert_eq!(boxed.get_separator(), "|");
+    let arc = Arc::new(OctalFormatter::new(Some(" | ")));
+    assert_eq!(arc.get_separator(), " | ");
+}
+
+#[test]
 fn arc_impl() {
     // Test Arc<T> implementation
     let formatter = Arc::new(DecimalFormatter::new(Some(" -> ")));
@@ -443,7 +429,6 @@ fn arc_trait_object() {
     // Test Arc<dyn BufferFormatter + Sync>
     let formatter: Arc<dyn BufferFormatter + Sync> = Arc::new(DecimalFormatter::new(Some("-")));
 
-    assert_eq!(formatter.get_separator(), "-");
     assert_eq!(formatter.format_buffer(&[1, 2, 3]), "1-2-3");
 
     // Test with different formatter types
@@ -495,18 +480,11 @@ fn arc_wrapper_types() {
     assert_eq!(arc_trait.format_buffer(&[1, 2, 3]), "1 2 3");
 }
 
-/// Overrides `format_buffer`, so a test can tell whether the override or the default ran.
+/// Renders a buffer as its length, which no provided formatter does, so a test can tell whose
+/// `format_buffer` ran.
 struct LengthFormatter;
 
 impl BufferFormatter for LengthFormatter {
-    fn get_separator(&self) -> &str {
-        ":"
-    }
-
-    fn format_byte(&self, byte: &u8) -> String {
-        format!("{byte:02x}")
-    }
-
     fn format_buffer(&self, buffer: &[u8]) -> String {
         format!("{} bytes", buffer.len())
     }
@@ -514,7 +492,7 @@ impl BufferFormatter for LengthFormatter {
 
 #[test]
 fn box_and_arc_forward_format_buffer() {
-    // The default would join the formatted bytes into "01:02"; the override has to win through every wrapper.
+    // Every wrapper hands the buffer to the formatter it wraps.
     let boxed: Box<dyn BufferFormatter> = Box::new(LengthFormatter);
     assert_eq!(boxed.format_buffer(&[0x01, 0x02]), "2 bytes");
 
@@ -523,48 +501,6 @@ fn box_and_arc_forward_format_buffer() {
 
     let arc_trait: Arc<dyn BufferFormatter + Sync> = Arc::new(LengthFormatter);
     assert_eq!(arc_trait.format_buffer(&[0x01, 0x02]), "2 bytes");
-}
-
-/// Implements only the required methods, so its `format_buffer` is the trait's default. Zero renders
-/// as nothing, so a test can tell that the separator still goes on both sides of it.
-struct DefaultFormatBufferFormatter(&'static str);
-
-impl BufferFormatter for DefaultFormatBufferFormatter {
-    fn get_separator(&self) -> &str {
-        self.0
-    }
-
-    fn format_byte(&self, byte: &u8) -> String {
-        match byte {
-            0 => String::new(),
-            _ => byte.to_string(),
-        }
-    }
-}
-
-#[test]
-fn default_format_buffer() {
-    // The formatted bytes joined by the separator: nothing before the first or after the last.
-    let formatter = DefaultFormatBufferFormatter(":");
-    assert_eq!(formatter.format_buffer(&[]), "");
-    assert_eq!(formatter.format_buffer(&[7]), "7");
-    assert_eq!(formatter.format_buffer(&[1, 22, 255]), "1:22:255");
-    assert_eq!(formatter.format_buffer(&[0, 1, 0]), ":1:");
-
-    assert_eq!(
-        DefaultFormatBufferFormatter("").format_buffer(&[1, 22]),
-        "122"
-    );
-    assert_eq!(
-        DefaultFormatBufferFormatter(" -> ").format_buffer(&[1, 22]),
-        "1 -> 22"
-    );
-
-    // Grown as it goes, the string is shrunk at the end, so that a logger keeping the record does
-    // not keep unused capacity: 4,199 bytes would otherwise sit in about twice that.
-    let formatted = formatter.format_buffer(&[1; 2_100]);
-    assert_eq!(formatted.len(), 4_199);
-    assert!(formatted.capacity() - formatted.len() <= 16);
 }
 
 #[test]
@@ -764,7 +700,6 @@ where
 {
     for formatter in wrapped(|| new(None)) {
         for byte in 0..=u8::MAX {
-            assert_eq!(formatter.format_byte(&byte), expected(byte));
             assert_eq!(formatter.format_buffer(&[byte]), expected(byte));
         }
         assert_eq!(formatter.format_buffer(&[]), "");
@@ -778,7 +713,6 @@ where
             .collect::<Vec<String>>()
             .join(separator);
         for formatter in wrapped(|| new(Some(separator))) {
-            assert_eq!(formatter.get_separator(), separator);
             assert_eq!(
                 formatter.format_buffer(&every_byte),
                 rendered,
@@ -828,20 +762,11 @@ fn trait_object_safety() {
     let octal: Box<dyn BufferFormatter> = Box::new(OctalFormatter::new(None));
     let binary: Box<dyn BufferFormatter> = Box::new(BinaryFormatter::new(None));
 
-    // Assert that trait object methods are dispatchable.
-    assert_eq!(lowercase_hexadecimal.get_separator(), ":");
+    // Assert that the trait object's method is dispatchable.
     assert!(!lowercase_hexadecimal.format_buffer(b"test").is_empty());
-
-    assert_eq!(uppercase_hexadecimal.get_separator(), ":");
     assert!(!uppercase_hexadecimal.format_buffer(b"test").is_empty());
-
-    assert_eq!(decimal.get_separator(), ":");
     assert!(!decimal.format_buffer(b"test").is_empty());
-
-    assert_eq!(octal.get_separator(), ":");
     assert!(!octal.format_buffer(b"test").is_empty());
-
-    assert_eq!(binary.get_separator(), ":");
     assert!(!binary.format_buffer(b"test").is_empty());
 }
 
