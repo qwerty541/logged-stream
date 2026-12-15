@@ -7,6 +7,7 @@ use logged_stream::DecimalFormatter;
 use logged_stream::LowercaseHexadecimalFormatter;
 use logged_stream::OctalFormatter;
 use logged_stream::UppercaseHexadecimalFormatter;
+use std::fmt::Write;
 
 const TEST_ARRAY_LENGTH: usize = 1000;
 
@@ -25,7 +26,7 @@ const fn generate_array() -> [u8; TEST_ARRAY_LENGTH] {
 const FORMATTING_TEST_VALUES: &[u8] = &generate_array();
 
 /// Formats every byte into a `String` of its own with `format!` and joins them, the simplest way to
-/// write a formatter: what the provided formatters avoid by rendering a buffer into one `String`.
+/// write a formatter: an allocation and the `std::fmt` machinery for every byte.
 struct FormatPerByte;
 
 impl BufferFormatter for FormatPerByte {
@@ -35,6 +36,25 @@ impl BufferFormatter for FormatPerByte {
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
             .join(":")
+    }
+}
+
+/// Writes every byte with `write!` into one `String`, reserved up front: no allocation per byte, but
+/// still the `std::fmt` machinery for every byte, which the provided formatters skip by copying
+/// their digits from a table.
+struct WriteIntoOneString;
+
+impl BufferFormatter for WriteIntoOneString {
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        // Two digits per byte and a separator between each two.
+        let mut formatted = String::with_capacity((3 * buffer.len()).saturating_sub(1));
+        for (index, byte) in buffer.iter().enumerate() {
+            if index > 0 {
+                formatted.push(':');
+            }
+            write!(formatted, "{byte:02x}").expect("writing to a String does not fail");
+        }
+        formatted
     }
 }
 
@@ -71,6 +91,10 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     c.bench_function("FormatPerByte", move |b| {
         b.iter(|| FormatPerByte.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("WriteIntoOneString", move |b| {
+        b.iter(|| WriteIntoOneString.format_buffer(FORMATTING_TEST_VALUES))
     });
 }
 
