@@ -64,7 +64,13 @@ and its record, which for a read or write is formatted lazily: only when a filte
   separator as a byte, because a copy whose length is known only at run time is a `memcpy` call
   per byte. The buffer becomes a `String` through one UTF-8 check, which is fast only over ASCII,
   so a separator that is not ASCII takes `render_chars`, which pushes the digits as characters
-  instead. Don't go back to a `format!` or a `String` per byte.
+  instead. Don't go back to a `format!` or a `String` per byte, and not to a `write!` per byte
+  either: one `String` saves only the allocations, and `std::fmt` still runs for every byte (the
+  `WriteIntoOneString` case is only about 4 times as fast as `FormatPerByte`). The custom
+  formatters shown to users follow the same rule, so that users copy a fast one: the trait's
+  example and the changelog's `BufferFormatter` migration example look up their digits in a table,
+  and the README's `AsciiFormatter` pushes characters. So does any future migration example in
+  CHANGELOG.md: keeping the old output is no reason to show a `format!` per byte.
   `tests::buffer_formatter::every_byte_value` pins every byte value, alone and in a buffer, through
   every wrapper and with each kind of separator, against the `format!` specs they replaced. A
   record keeps its message's capacity for as long as a logger keeps the record, so the rendering

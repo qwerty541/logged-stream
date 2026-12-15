@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `BufferFormatter` now has a single method, `format_buffer`, which every formatter implements. `format_byte` and `get_separator` are no longer part of the trait, and `format_buffer` no longer has a provided implementation, which joined the results of `format_byte` with the separator. `LoggedStream` only ever called `format_buffer`, so a formatter that renders whole buffers still had to implement the other two methods, and a formatter that wraps another lost the wrapped one's `format_buffer` unless it forwarded that method too. The provided formatters keep `get_separator` as a method of their own, so calling it on one of them, or on a `Box` or `Arc` of one, works as before.
 
-  To migrate a custom formatter, move the formatting of a byte and the separator into `format_buffer`:
+  To migrate a custom formatter, implement `format_buffer`, which renders the whole buffer, separators included:
 
   **Before:**
   ```rust
@@ -30,20 +30,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ```rust
   impl BufferFormatter for MyFormatter {
       fn format_buffer(&self, buffer: &[u8]) -> String {
-          buffer
-              .iter()
-              .map(|byte| format!("{byte:#04x}"))
-              .collect::<Vec<_>>()
-              .join(" ")
+          const DIGITS: &[u8; 16] = b"0123456789abcdef";
+          // Four characters per byte and a space between each two.
+          let mut formatted = String::with_capacity((5 * buffer.len()).saturating_sub(1));
+          for (index, &byte) in buffer.iter().enumerate() {
+              if index > 0 {
+                  formatted.push(' ');
+              }
+              formatted.push_str("0x");
+              formatted.push(char::from(DIGITS[usize::from(byte >> 4)]));
+              formatted.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+          }
+          formatted
       }
   }
   ```
 
-  The output is the same as before. Formatting every byte into a `String` of its own is slow, though; the `BufferFormatter` documentation shows how to build the result in one `String` instead. A formatter that already implements `format_buffer`, as the `CountingFormatter` of the `custom-filters` example did, only has to delete its `get_separator` and `format_byte`. Code that called `format_byte` can call `format_buffer` with a one-byte slice, `format_buffer(&[byte])`, which gives the same result for the provided formatters. Code that called `get_separator` through `dyn BufferFormatter`, a generic `BufferFormatter` bound or `BufferFormatter::get_separator` needs the concrete formatter type, or has to keep the separator itself; an import of `BufferFormatter` that was there only for `get_separator` is now unused.
+  This renders the same output as before, more than 20 times as fast. The trait's provided `format_buffer`, which the *Before* code relied on, called `format_byte`, here a `format!`, for every byte and then joined the results. Every `format!` allocates a `String` and goes through the `std::fmt` machinery. The new `format_buffer` looks up every byte's digits in a table and pushes them into one `String`, allocated once. If your `get_separator` returned a field, the `BufferFormatter` documentation shows the same formatter with a `String` separator of its own, and how much to reserve for it. For output that is hard to build from a table, `write!` every byte into one `String` instead, with `std::fmt::Write` in scope: that saves the allocations, but `std::fmt` still runs for every byte, so it is only about 3 to 4 times as fast.
+
+  A formatter that already implements `format_buffer`, as the `CountingFormatter` of the `custom-filters` example did, only has to delete its `get_separator` and `format_byte`. Code that called `format_byte` can call `format_buffer` with a one-byte slice, `format_buffer(&[byte])`, which gives the same result for the provided formatters. Code that called `get_separator` through `dyn BufferFormatter`, a generic `BufferFormatter` bound or `BufferFormatter::get_separator` needs the concrete formatter type, or has to keep the separator itself; an import of `BufferFormatter` that was there only for `get_separator` is now unused.
 - The provided formatters now render a buffer about 30 times faster with a one-byte separator such as the default `:`, about 50 times faster with no separator, about 15 to 20 times faster with a longer one, and about 10 times faster with one that is not ASCII, such as `→`. Each formatted a byte with `format!` into a `String` of its own and then joined all of them; now every byte's digits are copied from a table built at compile time into a single `String`, allocated once. Their output is unchanged, byte for byte, whether a formatter is used directly, boxed or in an `Arc`.
 
   In `cargo bench --bench stream` on a laptop (Intel Core i5-8265U), formatting an 8 KiB read and storing its record in a `MemoryStorageLogger` now takes about 20 µs instead of about 0.72 ms, and a 64-byte read about 0.2 µs instead of about 6 µs. How much a whole program gains depends on what else it does per read: a logger that writes its records out, such as `ConsoleLogger`, now usually costs more than the formatting. `logged_tcp_proxy`, which prints every payload at the debug level, relays about 8 times as much traffic.
-- The default `BufferFormatter::format_buffer`, which a custom formatter gets unless it overrides it, builds its result in one `String` instead of collecting the formatted bytes into a `Vec` and joining them, which takes about a quarter to a third less time. It still calls `format_byte`, and so allocates a `String`, for every byte; a formatter that handles a lot of traffic can override `format_buffer` to avoid that, as the provided formatters do.
+
+### Documentation
+
+- Documented how to write a fast `format_buffer`: the `BufferFormatter` documentation explains what running `format!` or `write!` for every byte costs, with benchmark numbers, and shows a formatter that looks up each byte's digits in a table instead.
 
 ## v0.9.0 (16.11.2026)
 

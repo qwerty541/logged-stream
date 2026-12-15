@@ -300,7 +300,7 @@ impl BufferFormatter for AsciiFormatter {
 }
 ```
 
-`format_buffer` turns the bytes of one read or write into the message of its record. `LoggedStream` calls it for every read and write it logs, so on a busy stream its cost adds up: build the result in a single `String`, as `collect` does here, rather than formatting every byte into a `String` of its own and joining them.
+`format_buffer` turns the bytes of one read or write into the message of its record. `LoggedStream` calls it for every read and write it logs, so on a busy stream its cost adds up. Push characters into a single `String`, as `collect` does here, rather than running `format!` for every byte and joining the results: every `format!` allocates a `String` and goes through the `std::fmt` machinery. The `BufferFormatter` documentation shows a hexadecimal formatter that looks up its digits in a table, as the provided formatters do.
 
 A filter's `check` receives an `Event` and judges whichever part of it fits: the record exactly as it would be logged (`Event::record`), which is the simplest to write against, or the raw bytes of a read or write (`Event::bytes`), which spares the formatting of every read and write the filter rejects. [`custom-filters.rs`](./examples/custom-filters.rs) shows both.
 

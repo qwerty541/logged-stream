@@ -19,12 +19,16 @@ const DEFAULT_SEPARATOR: &str = ":";
 /// # Performance
 ///
 /// [`format_buffer`] runs for every read and write that is logged, so on a busy stream its cost
-/// adds up. Build the result in a single [`String`] rather than formatting every byte into a
-/// [`String`] of its own and joining them: the formatters in this crate render each buffer into
-/// one [`String`], allocated once, and with the default separator that is about 30 to 45 times as
-/// fast as joining a `format!` per byte (`cargo bench --bench buffer-formatter`). Reserve the
-/// result's length up front when you know it, as the example below does: a logger that keeps
-/// records, such as [`MemoryStorageLogger`], keeps their messages' spare capacity too.
+/// adds up. The simplest way to write it, a `format!` per byte joined with a separator, is slow:
+/// every `format!` allocates a [`String`] and goes through the `std::fmt` machinery. Writing every
+/// byte into one [`String`] with `write!` saves the allocations but still goes through `std::fmt`
+/// for every byte, which makes it only about 4 times as fast. Looking up every byte's digits in a
+/// table and pushing them into one [`String`], as the example below does, saves both. The
+/// formatters in this crate go further, for example by pushing a one-byte separator as a single
+/// byte rather than as a string, and with the default separator they are about 30 to 45 times as
+/// fast (`cargo bench --bench buffer-formatter`). Reserve the result's length up front when you
+/// know it: a logger that keeps records, such as [`MemoryStorageLogger`], keeps their messages'
+/// spare capacity too.
 ///
 /// # Examples
 ///
@@ -32,7 +36,6 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// ```
 /// use logged_stream::BufferFormatter;
-/// use std::fmt::Write;
 ///
 /// struct PrefixedHexadecimalFormatter {
 ///     separator: String,
@@ -40,15 +43,18 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// impl BufferFormatter for PrefixedHexadecimalFormatter {
 ///     fn format_buffer(&self, buffer: &[u8]) -> String {
+///         const DIGITS: &[u8; 16] = b"0123456789abcdef";
 ///         // Four characters per byte, and a separator between each two.
 ///         let separators = buffer.len().saturating_sub(1) * self.separator.len();
 ///         let mut formatted = String::with_capacity(4 * buffer.len() + separators);
-///         for (index, byte) in buffer.iter().enumerate() {
+///         for (index, &byte) in buffer.iter().enumerate() {
 ///             if index > 0 {
 ///                 formatted.push_str(&self.separator);
 ///             }
-///             // Writes into `formatted` without a `String` of its own.
-///             write!(formatted, "{byte:#04x}").expect("writing to a String does not fail");
+///             formatted.push_str("0x");
+///             // The digits of the high and the low four bits, looked up instead of formatted.
+///             formatted.push(char::from(DIGITS[usize::from(byte >> 4)]));
+///             formatted.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
 ///         }
 ///         formatted
 ///     }
@@ -58,6 +64,10 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///     separator: String::from(" "),
 /// };
 /// assert_eq!(formatter.format_buffer(&[0x16, 0x03, 0x01]), "0x16 0x03 0x01");
+/// // Every byte renders as `format!("{byte:#04x}")` would render it.
+/// for byte in 0..=u8::MAX {
+///     assert_eq!(formatter.format_buffer(&[byte]), format!("{byte:#04x}"));
+/// }
 /// ```
 ///
 /// # Wrapping in an `Arc`
