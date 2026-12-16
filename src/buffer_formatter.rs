@@ -11,64 +11,96 @@ const DEFAULT_SEPARATOR: &str = ":";
 /// This trait allows to format bytes buffer using [`format_buffer`] method. It should be implemented for
 /// structures which are going to be used as formatting part inside [`LoggedStream`].
 ///
+/// To write a formatter, implement two small methods: [`get_separator`] returns what goes between two
+/// bytes, and [`format_byte`] appends the text of one byte to the message. The provided
+/// [`format_buffer`] does the rest.
+///
 /// [`LoggedStream`] calls [`format_buffer`] lazily, at most once per read or write, and only for the
 /// reads and writes that a filter asks to see formatted or that are logged. Do not rely on it running
 /// for every buffer; if your formatter has side effects that must, have the filter's
 /// [`EventFilter::check`] call [`Event::record`] before it decides.
 ///
-/// # Performance
-///
-/// [`format_buffer`] runs for every read and write that is logged, so on a busy stream its cost
-/// adds up. The simplest way to write it, a `format!` per byte joined with a separator, is slow:
-/// every `format!` allocates a [`String`] and goes through the `std::fmt` machinery. Writing every
-/// byte into one [`String`] with `write!` saves the allocations but still goes through `std::fmt`
-/// for every byte, which makes it only about 4 times as fast. Looking up every byte's digits in a
-/// table and pushing them into one [`String`], as the example below does, saves both. The
-/// formatters in this crate go further, for example by pushing a one-byte separator as a single
-/// byte rather than as a string, and with the default separator they are about 30 to 45 times as
-/// fast (`cargo bench --bench buffer-formatter`). Reserve the result's length up front when you
-/// know it: a logger that keeps records, such as [`MemoryStorageLogger`], keeps their messages'
-/// spare capacity too.
-///
 /// # Examples
 ///
-/// A formatter that renders each byte as `0x`-prefixed hexadecimal, with a separator of its own:
+/// A formatter that renders each byte as `0x`-prefixed hexadecimal. The separator and the digits come
+/// from a formatter of this crate:
 ///
 /// ```
 /// use logged_stream::BufferFormatter;
+/// use logged_stream::LowercaseHexadecimalFormatter;
 ///
-/// struct PrefixedHexadecimalFormatter {
-///     separator: String,
-/// }
+/// struct PrefixedHexadecimalFormatter(LowercaseHexadecimalFormatter);
 ///
 /// impl BufferFormatter for PrefixedHexadecimalFormatter {
-///     fn format_buffer(&self, buffer: &[u8]) -> String {
-///         const DIGITS: &[u8; 16] = b"0123456789abcdef";
-///         // Four characters per byte, and a separator between each two.
-///         let separators = buffer.len().saturating_sub(1) * self.separator.len();
-///         let mut formatted = String::with_capacity(4 * buffer.len() + separators);
-///         for (index, &byte) in buffer.iter().enumerate() {
-///             if index > 0 {
-///                 formatted.push_str(&self.separator);
-///             }
-///             formatted.push_str("0x");
-///             // The digits of the high and the low four bits, looked up instead of formatted.
-///             formatted.push(char::from(DIGITS[usize::from(byte >> 4)]));
-///             formatted.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-///         }
-///         formatted
+///     fn get_separator(&self) -> &str {
+///         self.0.get_separator()
+///     }
+///
+///     fn format_byte(&self, byte: u8, output: &mut String) {
+///         output.push_str("0x");
+///         self.0.format_byte(byte, output);
 ///     }
 /// }
 ///
-/// let formatter = PrefixedHexadecimalFormatter {
-///     separator: String::from(" "),
-/// };
+/// let hexadecimal = LowercaseHexadecimalFormatter::new(Some(" "));
+/// let formatter = PrefixedHexadecimalFormatter(hexadecimal);
 /// assert_eq!(formatter.format_buffer(&[0x16, 0x03, 0x01]), "0x16 0x03 0x01");
-/// // Every byte renders as `format!("{byte:#04x}")` would render it.
-/// for byte in 0..=u8::MAX {
-///     assert_eq!(formatter.format_buffer(&[byte]), format!("{byte:#04x}"));
-/// }
 /// ```
+///
+/// # Performance
+///
+/// [`format_byte`] runs for every byte that is logged, so on a busy stream its cost adds up. Push
+/// characters: look up the digits in a table, or let a formatter of this crate append them, as in
+/// the example above, which is nearly as fast. `write!(output, "{byte:02x}")` takes more than 10
+/// times as long as a table, because it goes through the `std::fmt` machinery for every byte. Pushing
+/// the result of a `format!` takes more than 20 times as long, because that also allocates a
+/// [`String`] for every byte (`cargo bench --bench buffer-formatter`).
+///
+/// # Formatting the whole buffer
+///
+/// Implement [`format_buffer`] as well if the text of a byte depends on its position or on the bytes
+/// around it, as in a hexdump or in UTF-8 text, where a character can take several bytes. This
+/// formatter shows only the first 4 bytes of a buffer:
+///
+/// ```
+/// use logged_stream::BufferFormatter;
+/// use logged_stream::LowercaseHexadecimalFormatter;
+///
+/// struct TruncatingFormatter(LowercaseHexadecimalFormatter);
+///
+/// impl BufferFormatter for TruncatingFormatter {
+///     fn get_separator(&self) -> &str {
+///         self.0.get_separator()
+///     }
+///
+///     fn format_byte(&self, byte: u8, output: &mut String) {
+///         self.0.format_byte(byte, output);
+///     }
+///
+///     fn format_buffer(&self, buffer: &[u8]) -> String {
+///         if buffer.len() > 4 {
+///             self.0.format_buffer(&buffer[..4]) + "..."
+///         } else {
+///             self.0.format_buffer(buffer)
+///         }
+///     }
+/// }
+///
+/// let formatter = TruncatingFormatter(LowercaseHexadecimalFormatter::new_default());
+/// assert_eq!(formatter.format_buffer(&[1, 2, 3, 4, 5]), "01:02:03:04...");
+/// assert_eq!(formatter.format_buffer(&[1, 2]), "01:02");
+/// ```
+///
+/// [`LoggedStream`] calls only [`format_buffer`], but a formatter that wraps yours may call the other
+/// two methods, so they should give something sensible too.
+///
+/// # Wrapping another formatter
+///
+/// A formatter that leaves the rendering to another one, for example to count the buffers, should
+/// forward all three methods. It compiles without [`format_buffer`], but then uses the provided
+/// implementation instead of the wrapped formatter's own. A formatter that changes how each byte
+/// looks, like the one that adds `0x` above, should not forward [`format_buffer`], because the
+/// wrapped formatter would then render the buffer without the change.
 ///
 /// # Wrapping in an `Arc`
 ///
@@ -79,74 +111,144 @@ const DEFAULT_SEPARATOR: &str = ":";
 /// object you must spell the bound out as `Arc<dyn BufferFormatter + Sync>`; a plain
 /// `Arc<dyn BufferFormatter>` does **not** implement `BufferFormatter`.
 ///
+/// [`get_separator`]: BufferFormatter::get_separator
+/// [`format_byte`]: BufferFormatter::format_byte
 /// [`format_buffer`]: BufferFormatter::format_buffer
 /// [`LoggedStream`]: crate::LoggedStream
-/// [`MemoryStorageLogger`]: crate::MemoryStorageLogger
 /// [`EventFilter::check`]: crate::EventFilter::check
 /// [`Event::record`]: crate::Event::record
 pub trait BufferFormatter: Send + 'static {
+    /// Returns the separator that [`format_buffer`] puts between two bytes, or `""` for none.
+    ///
+    /// [`format_buffer`]: BufferFormatter::format_buffer
+    fn get_separator(&self) -> &str;
+
+    /// Appends the text of one byte to `output`, the message being built.
+    ///
+    /// `output` may already hold text, such as that of the bytes before this one, so only add to its
+    /// end. The separator is added for you.
+    fn format_byte(&self, byte: u8, output: &mut String);
+
     /// Formats `buffer`, the bytes of one read or write, into the message of its record: the text
     /// you see in the log.
-    fn format_buffer(&self, buffer: &[u8]) -> String;
+    ///
+    /// The provided implementation calls [`format_byte`] for every byte, in order, and puts the
+    /// separator between two bytes. See [Formatting the whole buffer] for when to write your own.
+    ///
+    /// [`format_byte`]: BufferFormatter::format_byte
+    /// [Formatting the whole buffer]: BufferFormatter#formatting-the-whole-buffer
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        format_each_byte(self, buffer, WIDTH_GUESS)
+    }
+}
+
+// The body of a `BufferFormatter` impl that forwards every method to `**self`. The impls for
+// `Box<dyn BufferFormatter>`, for `Arc<T>` and for the `Box` of each provided formatter all use it,
+// so that none of them can lose `format_buffer`: without it a wrapper would fall back to the provided
+// implementation and silently drop the wrapped formatter's own.
+macro_rules! forward_buffer_formatter {
+    () => {
+        #[inline]
+        fn get_separator(&self) -> &str {
+            (**self).get_separator()
+        }
+
+        #[inline]
+        fn format_byte(&self, byte: u8, output: &mut String) {
+            (**self).format_byte(byte, output)
+        }
+
+        #[inline]
+        fn format_buffer(&self, buffer: &[u8]) -> String {
+            (**self).format_buffer(buffer)
+        }
+    };
 }
 
 impl BufferFormatter for Box<dyn BufferFormatter> {
-    #[inline]
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        (**self).format_buffer(buffer)
-    }
+    forward_buffer_formatter!();
 }
 
 impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
-    #[inline]
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        (**self).format_buffer(buffer)
-    }
+    forward_buffer_formatter!();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Rendering for the provided formatters
+// Rendering
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/// Renders `buffer` into a single `String`, allocated once: the digits of each byte, with `separator`
-/// between bytes. `digits[byte]` holds the digits of `byte` left-aligned in `WIDTH` places, and
-/// `length(byte)` says how many of those places they fill.
+/// How many characters per byte the provided [`BufferFormatter::format_buffer`] reserves. It cannot know
+/// how many `format_byte` will push: this is enough for `0x16` and everything shorter, and a wider
+/// format makes the message grow.
+const WIDTH_GUESS: usize = 4;
+
+/// The provided [`BufferFormatter::format_buffer`]: every byte of `buffer` as `format_byte` appends it,
+/// with the separator between two bytes. The message starts with room for `width` characters per byte
+/// and ends without spare capacity, which a logger that keeps the record would keep too.
+#[inline]
+fn format_each_byte<F>(formatter: &F, buffer: &[u8], width: usize) -> String
+where
+    F: BufferFormatter + ?Sized,
+{
+    let separator = formatter.get_separator();
+    let output = String::with_capacity(capacity(buffer.len(), width, separator.len()));
+    let format_byte = |output: &mut String, byte: u8| formatter.format_byte(byte, output);
+    let mut output = match *separator.as_bytes() {
+        // Copying a string whose length is known only at run time is a `memcpy` call for every byte,
+        // which can cost as much as the byte itself. Pushing a character is not.
+        [separator] => join(
+            output,
+            buffer,
+            |output| output.push(char::from(separator)),
+            format_byte,
+        ),
+        _ => join(
+            output,
+            buffer,
+            |output| output.push_str(separator),
+            format_byte,
+        ),
+    };
+    output.shrink_to_fit();
+    output
+}
+
+/// The provided formatters' own `format_buffer`. It gives what [`format_each_byte`] would, but faster:
+/// `digits[byte]` holds the digits of `byte` left-aligned in `WIDTH` places, and `length(byte)` says
+/// how many of those places they fill, so all the digits of a byte are copied at once, as one
+/// fixed-size array, and then cut back to their length. That takes a buffer of bytes, which becomes a
+/// `String` through one UTF-8 check at the end.
 ///
-/// Each provided formatter's `format_buffer` calls it with that formatter's table. Besides
-/// allocating once, it avoids copies whose length is known only at run time: each is a `memcpy`
-/// call, which would cost about as much per byte as everything else together. So a byte's digits
-/// are copied as one fixed-size array and then cut back to their length, and a one-byte separator,
-/// such as the default `:`, is pushed as a byte. The result keeps no spare capacity, which a logger
-/// that keeps the record would keep too: room is reserved for `WIDTH` places per byte and a
-/// separator between each two bytes, which is the exact length for every formatter but decimal, and
-/// a decimal result is shrunk to fit afterwards.
+/// The buffer has room for `WIDTH` places per byte, so also for the copy before the cut.
 #[inline]
 fn render<const WIDTH: usize>(
+    formatter: &impl BufferFormatter,
     buffer: &[u8],
-    separator: &str,
     digits: &'static [[u8; WIDTH]; 256],
     length: impl Fn(u8) -> usize + Copy,
 ) -> String {
+    let separator = formatter.get_separator();
     if !separator.is_ascii() {
-        return render_chars(buffer, separator, digits, length);
+        // The UTF-8 check is fast only over ASCII text. With a separator such as `→` it would take
+        // longer than the copying saves.
+        return format_each_byte(formatter, buffer, WIDTH);
     }
+    let rendered = Vec::with_capacity(capacity(buffer.len(), WIDTH, separator.len()));
     let push_digits = move |rendered: &mut Vec<u8>, byte: u8| {
         rendered.extend_from_slice(&digits[usize::from(byte)]);
         rendered.truncate(rendered.len() - WIDTH + length(byte));
     };
     let mut rendered = match *separator.as_bytes() {
-        [] => join(buffer, WIDTH, 0, |_| {}, push_digits),
-        [separator_byte] => join(
+        [] => join(rendered, buffer, |_| {}, push_digits),
+        [separator] => join(
+            rendered,
             buffer,
-            WIDTH,
-            1,
-            |rendered| rendered.push(separator_byte),
+            |rendered| rendered.push(separator),
             push_digits,
         ),
         _ => join(
+            rendered,
             buffer,
-            WIDTH,
-            separator.len(),
             |rendered| rendered.extend_from_slice(separator.as_bytes()),
             push_digits,
         ),
@@ -156,51 +258,38 @@ fn render<const WIDTH: usize>(
     String::from_utf8(rendered).expect("ASCII digits joined by an ASCII separator are valid UTF-8")
 }
 
-/// [`render`] for a separator that is not ASCII, such as `→`. The UTF-8 check at the end of
-/// [`render`] is fast only over ASCII text, so here the digits go into the `String` directly, one
-/// character at a time, which needs no check. That is slower than copying them, but faster than the
-/// check would be with such a separator.
-fn render_chars<const WIDTH: usize>(
-    buffer: &[u8],
-    separator: &str,
+/// The provided formatters' `format_byte`, with the digits of `byte` as [`render`] takes them.
+#[inline]
+fn append_digits<const WIDTH: usize>(
+    byte: u8,
+    output: &mut String,
     digits: &'static [[u8; WIDTH]; 256],
     length: impl Fn(u8) -> usize,
-) -> String {
-    let mut rendered = String::with_capacity(capacity(buffer.len(), WIDTH, separator.len()));
-    for (index, &byte) in buffer.iter().enumerate() {
-        if index > 0 {
-            rendered.push_str(separator);
-        }
-        for &digit in &digits[usize::from(byte)][..length(byte)] {
-            rendered.push(char::from(digit));
-        }
+) {
+    for &digit in &digits[usize::from(byte)][..length(byte)] {
+        // Digits are ASCII, so the mask changes nothing, but it tells the compiler, which then
+        // leaves out the code that pushes a character of more than one byte.
+        output.push(char::from(digit & 0x7f));
     }
-    rendered.shrink_to_fit();
-    rendered
 }
 
-/// Pushes the digits of every byte of `buffer` with `push_digits`, at most `width` of them, and calls
-/// `push_separator`, which pushes `separator_length` bytes, between two bytes. The buffer is allocated
-/// once with room for all of it, decimal's copy of three places before the cut included: every byte
-/// before that copy took three places at most.
+/// Calls `push_byte` for every byte of `buffer`, and `push_separator` between two of them.
 #[inline]
-fn join(
+fn join<Output>(
+    mut output: Output,
     buffer: &[u8],
-    width: usize,
-    separator_length: usize,
-    push_separator: impl Fn(&mut Vec<u8>),
-    push_digits: impl Fn(&mut Vec<u8>, u8),
-) -> Vec<u8> {
-    let mut rendered = Vec::with_capacity(capacity(buffer.len(), width, separator_length));
+    push_separator: impl Fn(&mut Output),
+    push_byte: impl Fn(&mut Output, u8),
+) -> Output {
     let mut bytes = buffer.iter();
     if let Some(&first) = bytes.next() {
-        push_digits(&mut rendered, first);
+        push_byte(&mut output, first);
         for &byte in bytes {
-            push_separator(&mut rendered);
-            push_digits(&mut rendered, byte);
+            push_separator(&mut output);
+            push_byte(&mut output, byte);
         }
     }
-    rendered
+    output
 }
 
 /// Room for the renderings of `count` bytes, `width` bytes each at most, with a separator of
@@ -273,7 +362,7 @@ const fn decimal_length(byte: u8) -> usize {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // `$digits` is the formatter's table of every byte's digits and `$length` how many digits a byte has, as
-// `render` takes them.
+// `render` and `append_digits` take them.
 macro_rules! define_formatter {
     (
         $(#[$struct_meta:meta])*
@@ -333,26 +422,27 @@ macro_rules! define_formatter {
                     separator: Cow::Borrowed(DEFAULT_SEPARATOR),
                 }
             }
-
-            /// Returns the separator this formatter puts between the bytes of a buffer.
-            #[inline]
-            pub fn get_separator(&self) -> &str {
-                &self.separator
-            }
         }
 
         impl BufferFormatter for $name {
             #[inline]
+            fn get_separator(&self) -> &str {
+                &self.separator
+            }
+
+            #[inline]
+            fn format_byte(&self, byte: u8, output: &mut String) {
+                append_digits(byte, output, &$digits, $length)
+            }
+
+            #[inline]
             fn format_buffer(&self, buffer: &[u8]) -> String {
-                render(buffer, &self.separator, &$digits, $length)
+                render(self, buffer, &$digits, $length)
             }
         }
 
         impl BufferFormatter for Box<$name> {
-            #[inline]
-            fn format_buffer(&self, buffer: &[u8]) -> String {
-                (**self).format_buffer(buffer)
-            }
+            forward_buffer_formatter!();
         }
 
         impl Default for $name {

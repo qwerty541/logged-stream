@@ -25,36 +25,48 @@ const fn generate_array() -> [u8; TEST_ARRAY_LENGTH] {
 
 const FORMATTING_TEST_VALUES: &[u8] = &generate_array();
 
-/// Formats every byte into a `String` of its own with `format!` and joins them, the simplest way to
-/// write a formatter: an allocation and the `std::fmt` machinery for every byte.
-struct FormatPerByte;
+// Three custom formatters that render what `LowercaseHexadecimalFormatter` does, each with another way
+// to write `format_byte`. Their `format_buffer` is the provided one.
 
-impl BufferFormatter for FormatPerByte {
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        buffer
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(":")
+/// Pushes both digits, looked up in a table: the way the documentation recommends.
+struct DigitTable;
+
+impl BufferFormatter for DigitTable {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
 }
 
-/// Writes every byte with `write!` into one `String`, reserved up front: no allocation per byte, but
-/// still the `std::fmt` machinery for every byte, which the provided formatters skip by copying
-/// their digits from a table.
-struct WriteIntoOneString;
+/// The shortest way to write it, which goes through the `std::fmt` machinery for every byte.
+struct WriteMacro;
 
-impl BufferFormatter for WriteIntoOneString {
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        // Two digits per byte and a separator between each two.
-        let mut formatted = String::with_capacity((3 * buffer.len()).saturating_sub(1));
-        for (index, byte) in buffer.iter().enumerate() {
-            if index > 0 {
-                formatted.push(':');
-            }
-            write!(formatted, "{byte:02x}").expect("writing to a String does not fail");
-        }
-        formatted
+impl BufferFormatter for WriteMacro {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        write!(output, "{byte:02x}").expect("writing to a String does not fail");
+    }
+}
+
+/// Goes through `std::fmt` as well, and allocates a `String` for every byte, as every formatter did up
+/// to 0.9.
+struct FormatMacro;
+
+impl BufferFormatter for FormatMacro {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        output.push_str(&format!("{byte:02x}"));
     }
 }
 
@@ -89,12 +101,16 @@ fn criterion_benchmark(c: &mut Criterion) {
         b.iter(|| binary.format_buffer(FORMATTING_TEST_VALUES))
     });
 
-    c.bench_function("FormatPerByte", move |b| {
-        b.iter(|| FormatPerByte.format_buffer(FORMATTING_TEST_VALUES))
+    c.bench_function("DigitTable", move |b| {
+        b.iter(|| DigitTable.format_buffer(FORMATTING_TEST_VALUES))
     });
 
-    c.bench_function("WriteIntoOneString", move |b| {
-        b.iter(|| WriteIntoOneString.format_buffer(FORMATTING_TEST_VALUES))
+    c.bench_function("WriteMacro", move |b| {
+        b.iter(|| WriteMacro.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("FormatMacro", move |b| {
+        b.iter(|| FormatMacro.format_buffer(FORMATTING_TEST_VALUES))
     });
 }
 
