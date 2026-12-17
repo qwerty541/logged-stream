@@ -59,6 +59,14 @@ struct CountingFormatter {
 }
 
 impl BufferFormatter for CountingFormatter {
+    fn get_separator(&self) -> &str {
+        self.inner.get_separator()
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        self.inner.format_byte(byte, output)
+    }
+
     fn format_buffer(&self, buffer: &[u8]) -> String {
         self.formatted.fetch_add(1, Ordering::Relaxed);
         self.inner.format_buffer(buffer)

@@ -55,6 +55,14 @@ impl Write for RecordingWriter {
 pub(super) struct CountingFormatter(pub(super) Arc<AtomicUsize>);
 
 impl BufferFormatter for CountingFormatter {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        LowercaseHexadecimalFormatter::new_default().format_byte(byte, output)
+    }
+
     fn format_buffer(&self, buffer: &[u8]) -> String {
         self.0.fetch_add(1, Ordering::SeqCst);
         LowercaseHexadecimalFormatter::new_default().format_buffer(buffer)

@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `BufferFormatter` now has a single method, `format_buffer`, which every formatter implements. `format_byte` and `get_separator` are no longer part of the trait, and `format_buffer` no longer has a provided implementation, which joined the results of `format_byte` with the separator. `LoggedStream` only ever called `format_buffer`, so a formatter that renders whole buffers still had to implement the other two methods, and a formatter that wraps another lost the wrapped one's `format_buffer` unless it forwarded that method too. The provided formatters keep `get_separator` as a method of their own, so calling it on one of them, or on a `Box` or `Arc` of one, works as before.
+- **Breaking:** `BufferFormatter::format_byte` now appends the text of a byte to the message instead of returning it, so formatting a buffer no longer allocates a `String` for every byte. Its signature is now `fn format_byte(&self, byte: u8, output: &mut String)`. The other two methods keep their signatures: `get_separator` is still required, and `format_buffer` is still provided.
 
-  To migrate a custom formatter, implement `format_buffer`, which renders the whole buffer, separators included:
+  To migrate a custom formatter, push the text to `output` instead of returning it:
 
   **Before:**
   ```rust
@@ -29,33 +29,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **After:**
   ```rust
   impl BufferFormatter for MyFormatter {
-      fn format_buffer(&self, buffer: &[u8]) -> String {
+      fn get_separator(&self) -> &str {
+          " "
+      }
+
+      fn format_byte(&self, byte: u8, output: &mut String) {
           const DIGITS: &[u8; 16] = b"0123456789abcdef";
-          // Four characters per byte and a space between each two.
-          let mut formatted = String::with_capacity((5 * buffer.len()).saturating_sub(1));
-          for (index, &byte) in buffer.iter().enumerate() {
-              if index > 0 {
-                  formatted.push(' ');
-              }
-              formatted.push_str("0x");
-              formatted.push(char::from(DIGITS[usize::from(byte >> 4)]));
-              formatted.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-          }
-          formatted
+          output.push_str("0x");
+          output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+          output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
       }
   }
   ```
 
-  This renders the same output as before, more than 20 times as fast. The trait's provided `format_buffer`, which the *Before* code relied on, called `format_byte`, here a `format!`, for every byte and then joined the results. Every `format!` allocates a `String` and goes through the `std::fmt` machinery. The new `format_buffer` looks up every byte's digits in a table and pushes them into one `String`, allocated once. If your `get_separator` returned a field, the `BufferFormatter` documentation shows the same formatter with a `String` separator of its own, and how much to reserve for it. For output that is hard to build from a table, `write!` every byte into one `String` instead, with `std::fmt::Write` in scope: that saves the allocations, but `std::fmt` still runs for every byte, so it is only about 3 to 4 times as fast.
+  This renders the same output as before, about 20 to 30 times as fast, because it looks up the digits in a table instead of running `format!` for every byte. You don't have to write a table: keep a `LowercaseHexadecimalFormatter` in a field and replace the three lines that use `DIGITS` with `self.hexadecimal.format_byte(byte, output)`, which is about as fast, or faster. The formatting macros still work: `write!(output, "{byte:#04x}").unwrap()`, with `use std::fmt::Write as _;`, is about 3 times as fast as before, and `output.push_str(&format!("{byte:#04x}"))` about 1.4 times.
 
-  A formatter that already implements `format_buffer`, as the `CountingFormatter` of the `custom-filters` example did, only has to delete its `get_separator` and `format_byte`. Code that called `format_byte` can call `format_buffer` with a one-byte slice, `format_buffer(&[byte])`, which gives the same result for the provided formatters. Code that called `get_separator` through `dyn BufferFormatter`, a generic `BufferFormatter` bound or `BufferFormatter::get_separator` needs the concrete formatter type, or has to keep the separator itself; an import of `BufferFormatter` that was there only for `get_separator` is now unused.
-- The provided formatters now render a buffer about 30 times faster with a one-byte separator such as the default `:`, about 50 times faster with no separator, about 15 to 20 times faster with a longer one, and about 10 times faster with one that is not ASCII, such as `→`. Each formatted a byte with `format!` into a `String` of its own and then joined all of them; now every byte's digits are copied from a table built at compile time into a single `String`, allocated once. Their output is unchanged, byte for byte, whether a formatter is used directly, boxed or in an `Arc`.
+  Inside `format_byte`, `byte` is now a `u8` instead of a `&u8`, so remove any `*` in front of it there. `output` already holds the bytes before this one, so only add to its end.
 
-  In `cargo bench --bench stream` on a laptop (Intel Core i5-8265U), formatting an 8 KiB read and storing its record in a `MemoryStorageLogger` now takes about 20 µs instead of about 0.72 ms, and a 64-byte read about 0.2 µs instead of about 6 µs. How much a whole program gains depends on what else it does per read: a logger that writes its records out, such as `ConsoleLogger`, now usually costs more than the formatting. `logged_tcp_proxy`, which prints every payload at the debug level, relays about 8 times as much traffic.
+  Every call to `format_byte` now has to pass the `String` to add the text to:
+  - If your `format_byte` calls another formatter's, pass `output` on: `self.inner.format_byte(byte, output)`.
+  - If your own `format_buffer` calls `format_byte`, pass the message it is building: `for &byte in buffer { self.format_byte(byte, &mut message); }`. Add the separators yourself, as before.
+  - If you need the text itself, for example to pad it or to compare it in a test, pass an empty `String`: `let mut text = String::new(); formatter.format_byte(byte, &mut text);`. For one of this crate's formatters, `format_buffer(&[byte])` returns the same text.
+- **Breaking:** `BufferFormatter` is now implemented for a `Box` of any formatter, as `EventFilter` already was. Before, only `Box<dyn BufferFormatter>` and a `Box` of each provided formatter had it, so a formatter of your own had to be boxed as a trait object. If your code has its own `impl BufferFormatter for Box<MyFormatter>`, the compiler now rejects it as a conflicting implementation (E0119), so remove it: the new one forwards every method, `format_buffer` included. The same error appears if you implement a trait of your own both for every `T: BufferFormatter` and for `Box<MyFormatter>`; there, remove the one for the `Box`.
+- The provided formatters now render a buffer of 1000 bytes about 20 to 60 times faster with a one-byte separator, such as the default `:`, or with none, and about 12 to 25 times faster with a longer one. Before, they made a separate `String` for every byte with `format!` and then joined these strings; now the digits are copied from a table, built at compile time, straight into the message. Their output is unchanged, byte for byte, whether a formatter is used directly, boxed or in an `Arc`.
+
+  In `cargo bench --bench stream` on a laptop (Intel Core i5-8265U), formatting an 8 KiB read and storing its record in a `MemoryStorageLogger` now takes about 12 µs instead of about 0.72 ms, and a 64-byte read about 0.2 µs instead of about 6 µs. How much a whole program gains depends on what else it does per read: a logger that writes its records out, such as `ConsoleLogger`, now usually costs more than the formatting. `logged_tcp_proxy`, which prints every payload at the debug level, relays about 8 times as much traffic.
 
 ### Documentation
 
-- Documented how to write a fast `format_buffer`: the `BufferFormatter` documentation explains what running `format!` or `write!` for every byte costs, with benchmark numbers, and shows a formatter that looks up each byte's digits in a table instead.
+- Documented how to write a formatter: the `BufferFormatter` documentation now has an example that formats byte by byte and one that needs the whole buffer, says what `write!` and `format!` cost, with benchmark numbers, and explains which methods a formatter that wraps another one should forward.
 
 ## v0.9.0 (16.11.2026)
 
