@@ -31,7 +31,7 @@ use std::fmt;
 /// the record is logged, and at most once: the filters and the logger share one record. Formatting is almost all
 /// that [`LoggedStream`] adds to a read or write before the filter decides, so one that is rejected without anyone
 /// asking for its record costs almost nothing. Measured with `cargo bench --bench stream` on a laptop (Intel Core
-/// i5-8265U), rejecting an 8 KiB in-memory read took about 20 µs when it was formatted first and about 0.09 µs when
+/// i5-8265U), rejecting an 8 KiB in-memory read took about 12 µs when it was formatted first and about 0.09 µs when
 /// it was not, about the cost of the read itself; for a 64-byte read, about 0.2 µs and 4 ns. A filter that rejects
 /// most reads and writes of a busy stream should therefore decide on [`Event::kind`] or [`Event::bytes`] where it
 /// can, and ask for [`Event::record`] only for the rest. [`DefaultFilter`] and [`EventKindFilter`] never ask for it.

@@ -12,11 +12,11 @@
 //! | -------------------------- | ------ | ------- |
 //! | `baseline`                 | 2 ns   | 0.09 µs |
 //! | `reject_by_kind`           | 4 ns   | 0.09 µs |
-//! | `reject_by_kind_formatted` | 0.2 µs | 20 µs   |
-//! | `accept`                   | 0.2 µs | 20 µs   |
+//! | `reject_by_kind_formatted` | 0.2 µs | 12 µs   |
+//! | `accept`                   | 0.2 µs | 12 µs   |
 //!
 //! Absolute times vary with the machine and its load; the gap between formatted and unformatted
-//! rejection (about fifty times for 64 bytes, two hundred times for 8 KiB) does not.
+//! rejection (about fifty times for 64 bytes, more than a hundred times for 8 KiB) does not.
 
 use criterion::BenchmarkGroup;
 use criterion::BenchmarkId;
