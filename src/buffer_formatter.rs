@@ -17,8 +17,8 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// [`LoggedStream`] calls [`format_buffer`] lazily, at most once per read or write, and only for the
 /// reads and writes that a filter asks to see formatted or that are logged. Do not rely on it running
-/// for every buffer; if your formatter has side effects that must, have the filter's
-/// [`EventFilter::check`] call [`Event::record`] before it decides.
+/// for every buffer. If your formatter has to see every read and write, for example to count them, use
+/// a filter whose [`EventFilter::check`] calls [`Event::record`] before it decides.
 ///
 /// # Examples
 ///
@@ -49,26 +49,28 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// # Performance
 ///
-/// [`format_byte`] runs for every byte that is logged, so on a busy stream its cost adds up. Push
+/// [`format_byte`] runs for every byte that gets formatted, so on a busy stream its cost adds up. Push
 /// characters: let a formatter of this crate append the digits, as in the example above, or look them
-/// up in a table of your own. `write!(output, "{byte:02x}")` takes more than 10 times as long, because
-/// it goes through the `std::fmt` machinery for every byte. Pushing the result of a `format!` takes
-/// more than 20 times as long, because that also allocates a [`String`] for every byte
+/// up in a table of your own. `write!(output, "{byte:02x}")` takes about 10 times as long, because it
+/// goes through the `std::fmt` machinery for every byte. Pushing the result of a `format!` takes about
+/// 25 times as long, because that also allocates a [`String`] for every byte
 /// (`cargo bench --bench buffer-formatter`).
 ///
 /// # Formatting the whole buffer
 ///
 /// Implement [`format_buffer`] as well if the text of a byte depends on its position or on the bytes
-/// around it, as in a hexdump or in UTF-8 text, where a character can take several bytes. This
-/// formatter shows only the first 4 bytes of a buffer:
+/// around it, as in a hexdump or in UTF-8 text, where a character can take several bytes. Your method
+/// replaces the provided one, so it has to add the separators itself, and it must not call
+/// `self.format_buffer`, which would call your method again without end. To change the message of
+/// another formatter, wrap that one. This formatter shows only the first 4 bytes of a buffer:
 ///
 /// ```
 /// use logged_stream::BufferFormatter;
 /// use logged_stream::LowercaseHexadecimalFormatter;
 ///
-/// struct TruncatingFormatter(LowercaseHexadecimalFormatter);
+/// struct TruncatingFormatter<F>(F);
 ///
-/// impl BufferFormatter for TruncatingFormatter {
+/// impl<F: BufferFormatter> BufferFormatter for TruncatingFormatter<F> {
 ///     fn get_separator(&self) -> &str {
 ///         self.0.get_separator()
 ///     }
@@ -96,11 +98,11 @@ const DEFAULT_SEPARATOR: &str = ":";
 ///
 /// # Wrapping another formatter
 ///
-/// A formatter that leaves the rendering to another one, for example to count the buffers, should
-/// forward all three methods. It compiles without [`format_buffer`], but then uses the provided
-/// implementation instead of the wrapped formatter's own. A formatter that changes how each byte
-/// looks, like the one that adds `0x` above, should not forward [`format_buffer`], because the
-/// wrapped formatter would then render the buffer without the change.
+/// A formatter that leaves the formatting to another one, for example to count the buffers that get
+/// formatted, should forward all three methods. It compiles without [`format_buffer`], but then the
+/// provided method runs instead of the wrapped formatter's own. A formatter that changes the text of
+/// each byte, like the one that adds `0x` above, or the separator, should not forward
+/// [`format_buffer`], because the wrapped formatter would then format the buffer without the change.
 ///
 /// # Wrapping in a `Box` or an `Arc`
 ///
@@ -127,12 +129,15 @@ pub trait BufferFormatter: Send + 'static {
     /// Appends the text of one byte to `output`, the message being built.
     ///
     /// The text can have any length, which need not be the same for every byte. `output` may already
-    /// hold text, such as that of the bytes before this one, so only add to its end. The separator is
-    /// added for you.
+    /// hold text, such as that of the bytes before this one, so only add to its end. Do not add the
+    /// separator or reserve memory: [`format_buffer`] does both.
+    ///
+    /// [`format_buffer`]: BufferFormatter::format_buffer
     fn format_byte(&self, byte: u8, output: &mut String);
 
     /// Formats `buffer`, the bytes of one read or write, into the message of its record: the text
-    /// you see in the log.
+    /// you see in the log. `buffer` can be empty, as it is for a synchronous read at the end of a
+    /// stream.
     ///
     /// The provided implementation calls [`format_byte`] for every byte, in order, and puts the
     /// separator between two bytes. See [Formatting the whole buffer] for when to write your own.
