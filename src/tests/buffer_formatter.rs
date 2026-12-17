@@ -500,8 +500,9 @@ fn box_and_arc_forward_every_method() {
         assert_eq!(formatter.format_buffer(&[0x01, 0x02]), "2 bytes");
     }
 
-    let boxed: Box<dyn BufferFormatter> = Box::new(LengthFormatter);
-    assert_forwards(boxed);
+    assert_forwards(Box::new(LengthFormatter));
+    let box_trait: Box<dyn BufferFormatter> = Box::new(LengthFormatter);
+    assert_forwards(box_trait);
     assert_forwards(Arc::new(LengthFormatter));
     let arc_trait: Arc<dyn BufferFormatter + Sync> = Arc::new(LengthFormatter);
     assert_forwards(arc_trait);
@@ -783,7 +784,6 @@ fn display_with_special_characters() {
 fn assert_renders_like_format<F>(new: impl Fn(Option<&str>) -> F, expected: impl Fn(u8) -> String)
 where
     F: BufferFormatter + Sync,
-    Box<F>: BufferFormatter,
 {
     for formatter in wrapped(|| new(None)) {
         for byte in 0..=u8::MAX {
@@ -819,7 +819,6 @@ where
 fn wrapped<F>(make: impl Fn() -> F) -> [Box<dyn BufferFormatter>; 3]
 where
     F: BufferFormatter + Sync,
-    Box<F>: BufferFormatter,
 {
     [
         Box::new(make()),
@@ -873,6 +872,9 @@ fn trait_object_safety() {
 #[test]
 fn boxed() {
     assert_buffer_formatter::<Box<dyn BufferFormatter>>();
+    assert_buffer_formatter::<Box<dyn BufferFormatter + Sync>>();
+    // A formatter that is not one of the provided ones.
+    assert_buffer_formatter::<Box<LengthFormatter>>();
     assert_buffer_formatter::<Box<LowercaseHexadecimalFormatter>>();
     assert_buffer_formatter::<Box<UppercaseHexadecimalFormatter>>();
     assert_buffer_formatter::<Box<DecimalFormatter>>();

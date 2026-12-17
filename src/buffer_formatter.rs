@@ -102,14 +102,15 @@ const DEFAULT_SEPARATOR: &str = ":";
 /// looks, like the one that adds `0x` above, should not forward [`format_buffer`], because the
 /// wrapped formatter would then render the buffer without the change.
 ///
-/// # Wrapping in an `Arc`
+/// # Wrapping in a `Box` or an `Arc`
 ///
-/// `BufferFormatter` is implemented for `Box<dyn BufferFormatter>` unconditionally, but the blanket
-/// impl for `Arc<T>` additionally requires `T: Sync` — because `BufferFormatter` requires `Send`,
-/// and `Arc<T>` is `Send` only when `T: Send + Sync`. The concrete formatters in this crate are
-/// `Sync`, so `Arc<LowercaseHexadecimalFormatter>` and friends work directly. For an erased trait
-/// object you must spell the bound out as `Arc<dyn BufferFormatter + Sync>`; a plain
-/// `Arc<dyn BufferFormatter>` does **not** implement `BufferFormatter`.
+/// A `Box<T>` is a formatter whenever `T` is one, so you can box a formatter of your own as it is or
+/// as a `Box<dyn BufferFormatter>`. For an `Arc<T>`, `T` must be `Sync` as well, because
+/// `BufferFormatter` requires `Send`, and `Arc<T>` is `Send` only when `T: Send + Sync`. The concrete
+/// formatters in this crate are `Sync`, so `Arc<LowercaseHexadecimalFormatter>` and friends work
+/// directly. For an erased trait object you must spell the bound out as
+/// `Arc<dyn BufferFormatter + Sync>`; a plain `Arc<dyn BufferFormatter>` does **not** implement
+/// `BufferFormatter`.
 ///
 /// [`get_separator`]: BufferFormatter::get_separator
 /// [`format_byte`]: BufferFormatter::format_byte
@@ -142,35 +143,40 @@ pub trait BufferFormatter: Send + 'static {
     }
 }
 
-// The body of a `BufferFormatter` impl that forwards every method to `**self`. The impls for
-// `Box<dyn BufferFormatter>`, for `Arc<T>` and for the `Box` of each provided formatter all use it,
-// so that none of them can lose `format_buffer`: without it a wrapper would fall back to the provided
-// implementation and silently drop the wrapped formatter's own.
-macro_rules! forward_buffer_formatter {
-    () => {
-        #[inline]
-        fn get_separator(&self) -> &str {
-            (**self).get_separator()
-        }
+// `Box` and `Arc` forward `format_buffer` too. They would compile without it, but then fall back to the
+// provided implementation and silently drop the wrapped formatter's own.
+impl<T: BufferFormatter + ?Sized> BufferFormatter for Box<T> {
+    #[inline]
+    fn get_separator(&self) -> &str {
+        (**self).get_separator()
+    }
 
-        #[inline]
-        fn format_byte(&self, byte: u8, output: &mut String) {
-            (**self).format_byte(byte, output)
-        }
+    #[inline]
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        (**self).format_byte(byte, output)
+    }
 
-        #[inline]
-        fn format_buffer(&self, buffer: &[u8]) -> String {
-            (**self).format_buffer(buffer)
-        }
-    };
-}
-
-impl BufferFormatter for Box<dyn BufferFormatter> {
-    forward_buffer_formatter!();
+    #[inline]
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        (**self).format_buffer(buffer)
+    }
 }
 
 impl<T: BufferFormatter + ?Sized + Sync> BufferFormatter for Arc<T> {
-    forward_buffer_formatter!();
+    #[inline]
+    fn get_separator(&self) -> &str {
+        (**self).get_separator()
+    }
+
+    #[inline]
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        (**self).format_byte(byte, output)
+    }
+
+    #[inline]
+    fn format_buffer(&self, buffer: &[u8]) -> String {
+        (**self).format_buffer(buffer)
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -439,10 +445,6 @@ macro_rules! define_formatter {
             fn format_buffer(&self, buffer: &[u8]) -> String {
                 render(self, buffer, &$digits, $length)
             }
-        }
-
-        impl BufferFormatter for Box<$name> {
-            forward_buffer_formatter!();
         }
 
         impl Default for $name {
