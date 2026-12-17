@@ -1,8 +1,8 @@
-//! The provided formatters: formatting bytes and buffers (every byte value, as before they rendered
-//! a buffer at once), separators and the constructors and `From` conversions that set them,
-//! `Default`, `Clone`, `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`, `Unpin`,
-//! object safety, `Box` and `Arc`). Also the trait's provided `format_buffer`, and the forwarding of
-//! every method through `Box` and `Arc`.
+//! The provided formatters: formatting bytes and buffers (every byte value, as 0.9 rendered it),
+//! separators and the constructors and `From` conversions that set them, `Default`, `Clone`,
+//! `PartialEq`, `Hash` and `Display`, and the trait bounds (`Send`, `Unpin`, object safety, `Box` and
+//! `Arc`). Also the trait's provided `format_buffer` and the memory it reserves, and the forwarding
+//! of every method through `Box` and `Arc`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -12,8 +12,8 @@ use crate::DecimalFormatter;
 use crate::LowercaseHexadecimalFormatter;
 use crate::OctalFormatter;
 use crate::UppercaseHexadecimalFormatter;
-use crate::buffer_formatter::capacity;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::thread;
 
@@ -287,28 +287,17 @@ fn every_byte_value() {
 }
 
 #[test]
-fn reserves_no_separator_after_the_last_byte() {
-    // What the rendering reserves before it shrinks the result to fit: room for each byte's digits,
-    // and for a separator between each two bytes. Room for one more separator would cost a long
-    // separator's length for nothing, and a reallocation to shrink it again.
-    assert_eq!(capacity(0, 2, 1_000), 0);
-    assert_eq!(capacity(1, 2, 1_000), 2);
-    assert_eq!(capacity(2, 2, 1_000), 1_004);
-    assert_eq!(capacity(3, 8, 1), 26);
-}
-
-#[test]
 fn capacity_fits_the_rendering() {
-    // A record keeps its message's capacity for as long as a logger keeps the record, so a buffer
-    // keeps only what it renders to: no room for a separator after the last byte, which matters for
-    // a long one, and for decimal none for the places its numbers leave unused, which matters for
-    // small ones. A few bytes more are fine, as an allocator may round up. Of the long separators,
-    // one takes the path for ASCII separators, and one the path for the others.
-    let ascii = "-".repeat(1_000);
-    let not_ascii = "→".repeat(400);
-    let zeros = [0; 1_000];
-    let buffers: [&[u8]; 3] = [&[0xab], &[1, 22, 255], &zeros];
-    for separator in ["", ":", ascii.as_str(), not_ascii.as_str()] {
+    // A record keeps its message's capacity for as long as a logger keeps the record, so a message
+    // must not keep room it does not use. The first byte decides how much is reserved, and decimal
+    // numbers differ in width: a short first one reserves too little, and a long one too much. A few
+    // bytes more are fine, as an allocator may round up.
+    let mut short_first = [255; 1_000];
+    short_first[0] = 1;
+    let mut long_first = [1; 1_000];
+    long_first[0] = 255;
+    let buffers: [&[u8]; 4] = [&[0xab], &[1, 22, 255], &short_first, &long_first];
+    for separator in ["", ":", "→", "-".repeat(100).as_str()] {
         let formatters: [Box<dyn BufferFormatter>; 5] = [
             Box::new(LowercaseHexadecimalFormatter::new(Some(separator))),
             Box::new(UppercaseHexadecimalFormatter::new(Some(separator))),
@@ -534,7 +523,7 @@ fn provided_format_buffer() {
     assert_eq!(formatter.format_buffer(&[1, 22, 255]), "1:22:255");
     assert_eq!(formatter.format_buffer(&[0, 1, 0]), ":1:");
 
-    // A separator of one byte is pushed in a way of its own; these take the other.
+    // A separator of one byte is pushed in a way of its own; these are not.
     let render = |separator| PerByteFormatter(separator).format_buffer(&[1, 22, 255]);
     assert_eq!(render(""), "122255");
     assert_eq!(render(" -> "), "1 -> 22 -> 255");
@@ -561,27 +550,64 @@ fn provided_format_buffer_hands_over_the_message() {
     assert_eq!(OffsetFormatter.format_buffer(&[0; 3]), "0:2:4");
 }
 
-/// Renders every byte as this many dashes, through the provided `format_buffer`.
-struct DashesFormatter(usize);
+/// Notes how much room it finds in the message for every byte, so a test can tell when the memory is
+/// reserved. The separator is long, so that room for one too many shows.
+#[derive(Default)]
+struct RoomFormatter(RefCell<Vec<usize>>);
+
+impl BufferFormatter for RoomFormatter {
+    fn get_separator(&self) -> &str {
+        " ------------------------------ "
+    }
+
+    fn format_byte(&self, _byte: u8, output: &mut String) {
+        self.0.borrow_mut().push(output.capacity());
+        output.push_str("0x00");
+    }
+}
+
+#[test]
+fn provided_format_buffer_reserves_after_the_first_byte() {
+    // Nothing is reserved before the first byte, because its text is what shows how much the message
+    // needs. From the second byte on there is room for all of it: no less, which would make it grow,
+    // and no more. A few bytes more are fine, as an allocator may round up.
+    let formatter = RoomFormatter::default();
+    let length = formatter.format_buffer(&[0; 1_000]).len();
+    let rooms = formatter.0.into_inner();
+    assert_eq!(rooms.len(), 1_000);
+    assert_eq!(rooms[0], 0);
+    for room in &rooms[1..] {
+        assert!(
+            (length..=length + 16).contains(room),
+            "{room} bytes reserved for {length}"
+        );
+    }
+}
+
+/// Renders every byte as a run of dashes, as long as its value.
+struct DashesFormatter;
 
 impl BufferFormatter for DashesFormatter {
     fn get_separator(&self) -> &str {
         ":"
     }
 
-    fn format_byte(&self, _byte: u8, output: &mut String) {
-        output.push_str(&"-".repeat(self.0));
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        output.push_str(&"-".repeat(usize::from(byte)));
     }
 }
 
 #[test]
 fn provided_format_buffer_fits_any_width() {
-    // The provided implementation does not know how long a byte's rendering is. Whether it reserves
-    // too much or too little, the message is complete and, as a logger may keep it, holds no unused
-    // capacity. A few bytes more are fine, as an allocator may round up.
-    for width in [0, 1, 4, 5, 40] {
-        let formatted = DashesFormatter(width).format_buffer(&[0; 1_000]);
-        assert_eq!(formatted, vec!["-".repeat(width); 1_000].join(":"));
+    // The first byte decides how much is reserved. Whether the others take as much, more or less, the
+    // message is complete and, as a logger may keep it, holds no unused capacity. A few bytes more
+    // are fine, as an allocator may round up.
+    for (first, others) in [(0, 0), (1, 1), (40, 40), (0, 40), (1, 3), (40, 1)] {
+        let mut buffer = [others; 1_000];
+        buffer[0] = first;
+        let formatted = DashesFormatter.format_buffer(&buffer);
+        let dashes = buffer.map(|byte| "-".repeat(usize::from(byte)));
+        assert_eq!(formatted, dashes.join(":"));
         assert!(
             formatted.capacity() - formatted.len() <= 16,
             "{} bytes reserved for {}",
@@ -589,6 +615,31 @@ fn provided_format_buffer_fits_any_width() {
             formatted.len()
         );
     }
+}
+
+/// Renders every byte as a dot, and puts a header of a mebibyte in front of the first one.
+struct HeaderFormatter;
+
+impl BufferFormatter for HeaderFormatter {
+    fn get_separator(&self) -> &str {
+        ""
+    }
+
+    fn format_byte(&self, _byte: u8, output: &mut String) {
+        if output.is_empty() {
+            output.push_str(&"=".repeat(1 << 20));
+        }
+        output.push('.');
+    }
+}
+
+#[test]
+fn provided_format_buffer_survives_a_long_first_byte() {
+    // Going by the first byte, this message needs a tebibyte, which is more memory than there is. It
+    // needs only two mebibytes, so it must come out all the same.
+    let formatted = HeaderFormatter.format_buffer(&vec![0; 1 << 20]);
+    assert_eq!(formatted.len(), 2 << 20);
+    assert!(formatted.capacity() - formatted.len() <= 16);
 }
 
 #[test]
@@ -778,9 +829,9 @@ fn display_with_special_characters() {
 }
 
 /// Asserts that the formatters `new` makes render every byte value, with `format_byte` and in a
-/// buffer, as `expected` does: the `format!` call each provided formatter made per byte before they
-/// rendered a buffer into one `String`. The buffer is checked with separators of every kind the
-/// rendering treats apart: none, one byte, longer ASCII, and not ASCII (`→`).
+/// buffer, as `expected` does: the `format!` call each provided formatter made per byte up to 0.9.
+/// The buffer is checked with separators of every kind: none, one ASCII character, which is pushed in
+/// a way of its own, longer ones, and one that is not ASCII (`→`).
 fn assert_renders_like_format<F>(new: impl Fn(Option<&str>) -> F, expected: impl Fn(u8) -> String)
 where
     F: BufferFormatter + Sync,
