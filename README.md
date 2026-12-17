@@ -55,7 +55,7 @@ _Transparent logging wrapper for any synchronous or asynchronous Rust IO stream 
 -   **Drop-in.** Same trait in, same trait out — wrapping a stream leaves the surrounding code unchanged.
 -   **Sync and async.** Works with `std::io` `Read`/`Write` streams and `tokio` `AsyncRead`/`AsyncWrite` streams alike.
 -   **Replaceable parts.** Formatting, filtering and log output are each a public trait — use a built-in, or implement the trait yourself if none fits your needs.
--   **Cheap rejection.** Reads and writes are formatted lazily. A read that the filter rejects by its kind or its raw bytes, as `EventKindFilter` does, costs about as much as the read itself: about 0.09 µs instead of about 20 µs for 8 KiB (`cargo bench --bench stream` on an Intel Core i5-8265U laptop). Filters that judge the formatted text, and records that a logger discards (for example `ConsoleLogger` below the active log level), still pay for formatting.
+-   **Cheap rejection.** Reads and writes are formatted lazily. A read that the filter rejects by its kind or its raw bytes, as `EventKindFilter` does, costs about as much as the read itself: about 0.09 µs instead of about 12 µs for 8 KiB (`cargo bench --bench stream` on an Intel Core i5-8265U laptop). Filters that judge the formatted text, and records that a logger discards (for example `ConsoleLogger` below the active log level), still pay for formatting.
 -   **Small and safe.** A small dependency set and no `unsafe` code.
 
 `LoggedStream` is deliberately a skeleton: it wires together four replaceable parts — the IO object you wrap, plus a formatter, a filter and a logger. Each event flows through them as `event -> Formatter -> Filter -> Logger`, with the formatter running lazily; see [Architecture](#architecture) for how they fit together, and [Custom implementations](#custom-implementations) to write your own.
@@ -216,7 +216,7 @@ An _event_ (`Event`) is something that happened on the stream, such as a read or
 -   **Filter (`EventFilter`).** Decides which events are logged. It runs on _every_ event kind, including `Shutdown` and `Drop`, and can judge an event by its formatted, human-readable record, the raw bytes of a read or write, or its kind.
 -   **Logger (`Logger`).** The sink that consumes the records of accepted events.
 
-All three of `BufferFormatter`, `EventFilter` and `Logger` are public, `Send + 'static` and object-safe. Each is implemented for its boxed trait object (such as `Box<dyn Logger>`) and for a `Box` of every provided implementation, and `BufferFormatter` also for `Arc<T>` where `T: Sync`. You are free to supply your own implementation of any part and select one at runtime as a trait object — see [Custom implementations](#custom-implementations). A `Box` of your own filter implements `EventFilter` too, but a `Box` of your own formatter or logger does not, so box those as trait objects.
+All three of `BufferFormatter`, `EventFilter` and `Logger` are public, `Send + 'static` and object-safe. Each is implemented for its boxed trait object (such as `Box<dyn Logger>`) and for a `Box` of every provided implementation, and `BufferFormatter` also for `Arc<T>` where `T: Sync`. You are free to supply your own implementation of any part and select one at runtime as a trait object — see [Custom implementations](#custom-implementations). A `Box` of your own formatter or filter implements its trait too, but a `Box` of your own logger does not, so box that one as a trait object.
 
 ## Provided implementations
 
@@ -299,7 +299,7 @@ impl BufferFormatter for AsciiFormatter {
 }
 ```
 
-`format_byte` appends the text of one byte to the message, and the provided `format_buffer` calls it for every byte and puts your separator between them. `format_byte` runs for every byte you log, so push characters, as here, rather than using `write!` or `format!`, which can take 10 to 30 times as long. For digits, call the `format_byte` of a provided formatter, as the first example in the `BufferFormatter` documentation does. If a byte's text depends on its position or on the bytes around it, as in a hexdump or in UTF-8 text, implement `format_buffer` as well, as the second example there does.
+`format_byte` appends the text of one byte to the message. The trait's own `format_buffer` calls it for every byte, puts your separator between them and takes care of the memory. `format_byte` runs for every byte that gets formatted, so push characters, as here, rather than using `write!` or `format!`, which can take 10 to 30 times as long. For digits, call the `format_byte` of one of this crate's formatters, such as `LowercaseHexadecimalFormatter`, as the first example in the `BufferFormatter` documentation does. If a byte's text depends on its position or on the bytes around it, as in a hexdump or in UTF-8 text, implement `format_buffer` as well, as the second example there does.
 
 A filter's `check` receives an `Event` and judges whichever part of it fits: the record exactly as it would be logged (`Event::record`), which is the simplest to write against, or the raw bytes of a read or write (`Event::bytes`), which spares the formatting of every read and write the filter rejects. [`custom-filters.rs`](./examples/custom-filters.rs) shows both.
 
