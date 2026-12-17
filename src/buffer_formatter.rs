@@ -150,9 +150,9 @@ pub trait BufferFormatter: Send + 'static {
         let room = rest.len().saturating_mul(separator.len() + output.len());
         let mut output = with_room(output, room);
         match *separator.as_bytes() {
-            // A separator of one character gets a loop of its own: copying a string whose length is
-            // known only at run time is a `memcpy` call for every byte, which can cost as much as the
-            // byte itself. A `str` of one byte is always ASCII; the range lets the compiler know.
+            // A separator of one byte gets a loop of its own: copying a string whose length is known
+            // only at run time is a `memcpy` call for every byte, which can cost more than the byte
+            // itself. A `str` of one byte is always ASCII; the range lets the compiler know.
             [separator @ 0..=0x7f] => {
                 for &byte in rest {
                     output.push(char::from(separator));
@@ -176,9 +176,8 @@ pub trait BufferFormatter: Send + 'static {
 /// `room` is only an estimate, which an unusually long first byte makes far too high, so it must not be
 /// able to fail.
 ///
-/// Keep this a function of its own that takes the `String` by value. With the reservation among the
-/// loops of `format_buffer`, the compiler makes them up to twice as slow.
-#[inline(never)]
+/// It takes the `String` by value and returns it on purpose. With a `&mut String`, or with the
+/// reservation in `format_buffer` itself, the compiler makes the loops there up to twice as slow.
 fn with_room(mut output: String, room: usize) -> String {
     let _ = output.try_reserve_exact(room);
     output
@@ -232,7 +231,7 @@ const UPPERCASE_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 //
 // Keep them constants. `format_byte` is compiled in the crate that uses a formatter, where the compiler
 // knows the content of a constant, but not of a static from another crate. With statics, every copy in
-// `append_digits` is a `memcpy` call, and formatting takes up to 5 times as long.
+// `append_digits` is a `memcpy` call, and formatting takes up to 6 times as long.
 const LOWERCASE_HEXADECIMAL_DIGITS: &str = as_text(&padded_digits::<{ 256 * 2 }>(16, DIGITS));
 const UPPERCASE_HEXADECIMAL_DIGITS: &str =
     as_text(&padded_digits::<{ 256 * 2 }>(16, UPPERCASE_DIGITS));
