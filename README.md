@@ -271,7 +271,7 @@ If none of the provided implementations matches your requirements, you can imple
 
 | Part | Trait | You must implement | Provided for you |
 | --- | --- | --- | --- |
-| Formatter | `BufferFormatter` | `format_buffer` | — |
+| Formatter | `BufferFormatter` | `get_separator`, `format_byte` | `format_buffer` — joins the bytes with your separator; override it when a byte's text depends on its position or on the bytes around it |
 | Filter | `EventFilter` | `check` | `fmt_debug` — override it so composite filters print more than `UnknownFilter` |
 | Logger | `Logger` | `log` | — |
 
@@ -285,22 +285,21 @@ use logged_stream::BufferFormatter;
 struct AsciiFormatter;
 
 impl BufferFormatter for AsciiFormatter {
-    fn format_buffer(&self, buffer: &[u8]) -> String {
-        buffer
-            .iter()
-            .map(|&byte| {
-                if byte.is_ascii_graphic() || byte == b' ' {
-                    char::from(byte)
-                } else {
-                    '.'
-                }
-            })
-            .collect()
+    fn get_separator(&self) -> &str {
+        ""
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        if byte.is_ascii_graphic() || byte == b' ' {
+            output.push(char::from(byte));
+        } else {
+            output.push('.');
+        }
     }
 }
 ```
 
-`format_buffer` turns the bytes of one read or write into the message of its record. `LoggedStream` calls it for every read and write it logs, so on a busy stream its cost adds up. Push characters into a single `String`, as `collect` does here, rather than running `format!` for every byte and joining the results: every `format!` allocates a `String` and goes through the `std::fmt` machinery. The `BufferFormatter` documentation shows a hexadecimal formatter that looks up its digits in a table, as the provided formatters do.
+`format_byte` appends the text of one byte to the message, and the provided `format_buffer` calls it for every byte and puts your separator between them. `format_byte` runs for every byte you log, so push characters, as here, rather than using `write!` or `format!`, which can take 10 to 30 times as long. For digits, call the `format_byte` of a provided formatter, as the first example in the `BufferFormatter` documentation does. If a byte's text depends on its position or on the bytes around it, as in a hexdump or in UTF-8 text, implement `format_buffer` as well, as the second example there does.
 
 A filter's `check` receives an `Event` and judges whichever part of it fits: the record exactly as it would be logged (`Event::record`), which is the simplest to write against, or the raw bytes of a read or write (`Event::bytes`), which spares the formatting of every read and write the filter rejects. [`custom-filters.rs`](./examples/custom-filters.rs) shows both.
 
