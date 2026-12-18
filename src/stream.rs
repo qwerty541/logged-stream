@@ -49,8 +49,8 @@ use tokio::io as tokio_io;
 /// and object-safe. Each is implemented for its boxed trait object (such as `Box<dyn Logger>`) and
 /// for a `Box` of every provided implementation, and [`BufferFormatter`] also for `Arc<T>` where
 /// `T: Sync`. You are free to supply your own implementation of any part. A `Box` of your own
-/// filter implements [`EventFilter`] too, but a `Box` of your own formatter or logger does not, so
-/// box those as trait objects.
+/// formatter or filter implements its trait too, but a `Box` of your own logger does not, so box
+/// that one as a trait object.
 ///
 /// # Provided implementations
 ///

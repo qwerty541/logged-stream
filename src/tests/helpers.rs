@@ -59,8 +59,8 @@ impl BufferFormatter for CountingFormatter {
         ":"
     }
 
-    fn format_byte(&self, byte: &u8) -> String {
-        format!("{byte:02x}")
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        LowercaseHexadecimalFormatter::new_default().format_byte(byte, output)
     }
 
     fn format_buffer(&self, buffer: &[u8]) -> String {

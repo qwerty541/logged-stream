@@ -7,6 +7,7 @@ use logged_stream::DecimalFormatter;
 use logged_stream::LowercaseHexadecimalFormatter;
 use logged_stream::OctalFormatter;
 use logged_stream::UppercaseHexadecimalFormatter;
+use std::fmt::Write;
 
 const TEST_ARRAY_LENGTH: usize = 1000;
 
@@ -23,6 +24,51 @@ const fn generate_array() -> [u8; TEST_ARRAY_LENGTH] {
 }
 
 const FORMATTING_TEST_VALUES: &[u8] = &generate_array();
+
+// Three custom formatters that render what `LowercaseHexadecimalFormatter` does, each with another way
+// to write `format_byte`. Their `format_buffer` is the provided one.
+
+/// Pushes both digits, looked up in a table: the way the documentation recommends.
+struct DigitTable;
+
+impl BufferFormatter for DigitTable {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        output.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+}
+
+/// The shortest way to write it, which goes through the `std::fmt` machinery for every byte.
+struct WriteMacro;
+
+impl BufferFormatter for WriteMacro {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        write!(output, "{byte:02x}").expect("writing to a String does not fail");
+    }
+}
+
+/// Goes through `std::fmt` as well, and allocates a `String` for every byte, as every formatter did up
+/// to 0.9.
+struct FormatMacro;
+
+impl BufferFormatter for FormatMacro {
+    fn get_separator(&self) -> &str {
+        ":"
+    }
+
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        output.push_str(&format!("{byte:02x}"));
+    }
+}
 
 fn criterion_benchmark(c: &mut Criterion) {
     let lowercase_hexadecimal = LowercaseHexadecimalFormatter::new_default();
@@ -53,6 +99,18 @@ fn criterion_benchmark(c: &mut Criterion) {
 
     c.bench_function("BinaryFormatter", move |b| {
         b.iter(|| binary.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("DigitTable", move |b| {
+        b.iter(|| DigitTable.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("WriteMacro", move |b| {
+        b.iter(|| WriteMacro.format_buffer(FORMATTING_TEST_VALUES))
+    });
+
+    c.bench_function("FormatMacro", move |b| {
+        b.iter(|| FormatMacro.format_buffer(FORMATTING_TEST_VALUES))
     });
 }
 
