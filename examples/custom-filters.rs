@@ -63,8 +63,8 @@ impl BufferFormatter for CountingFormatter {
         self.inner.get_separator()
     }
 
-    fn format_byte(&self, byte: &u8) -> String {
-        self.inner.format_byte(byte)
+    fn format_byte(&self, byte: u8, output: &mut String) {
+        self.inner.format_byte(byte, output)
     }
 
     fn format_buffer(&self, buffer: &[u8]) -> String {
