@@ -122,10 +122,8 @@ These are load-bearing — breaking them is a breaking API change and must be re
 tests, docs, and the changelog.
 
 - **Trait bounds:** `BufferFormatter`, `EventFilter`, and `Logger` are all `Send + 'static` and
-  **object-safe**, and `Box<dyn ...>` of each implements its trait. `EventFilter` and
-  `BufferFormatter` have one generic impl for every `Box` (`impl<T: EventFilter + ?Sized>
-  EventFilter for Box<T>`); `Logger` has one `Box<Concrete>` impl per provided type, so a `Box` of
-  any other logger implements nothing until that impl is added. `BufferFormatter` is also
+  **object-safe**, and each has one generic impl for every `Box` (`impl<T: Logger + ?Sized> Logger
+  for Box<T>`), which covers `Box<dyn ...>` and a `Box` of any user type. `BufferFormatter` is also
   implemented for `Arc<T>` where `T: Sync`. The test files under [src/tests/](src/tests/mod.rs)
   assert `Send`, `Unpin`, object safety and `Box` (`send`, `unpin`, `trait_object_safety`, `boxed`)
   for every provided formatter, filter and logger, plus `Arc` for the formatters (`arc`) and `Debug`
@@ -133,9 +131,8 @@ tests, docs, and the changelog.
   assertions passing when adding a new implementation.
 - **Adding a new formatter/filter/logger:** implement the trait, re-export it from
   [lib.rs](src/lib.rs), and mirror the existing test coverage (the assertions above, plus behavior)
-  in that module's test file under `src/tests/`. `Box` support differs per trait: a formatter or
-  filter gets it from the generic impl (a per-type impl would be E0119); a logger needs its own
-  `impl Logger for Box<NewLogger>`, as the provided ones have.
+  in that module's test file under `src/tests/`. `Box` support comes from the generic impl, so add
+  no `impl ... for Box<NewType>`: it would be E0119.
 - **Test layout:** the unit tests are one crate-level module, `crate::tests`, declared in
   [lib.rs](src/lib.rs) as `#[cfg(test)] mod tests;` — the layout `logged_tcp_proxy` uses too.
   [src/tests/mod.rs](src/tests/mod.rs) holds only the `//!` docs of the whole module and the
