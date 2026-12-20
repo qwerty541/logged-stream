@@ -27,11 +27,10 @@
 //! -   **Logger ([`Logger`]).** The sink that consumes the records of accepted events.
 //!
 //! All three of [`BufferFormatter`], [`EventFilter`] and [`Logger`] are public, `Send + 'static`
-//! and object-safe. Each is implemented for its boxed trait object (such as `Box<dyn Logger>`) and
-//! for a `Box` of every provided implementation, and [`BufferFormatter`] also for `Arc<T>` where
-//! `T: Sync`. You are free to supply your own implementation of any part. A `Box` of your own
-//! formatter or filter implements its trait too, but a `Box` of your own logger does not, so box
-//! that one as a trait object.
+//! and object-safe. Each is implemented for a `Box` of any of its implementations, your own
+//! included, and for its boxed trait object (such as `Box<dyn Logger>`). [`BufferFormatter`] is
+//! also implemented for `Arc<T>` where `T: Sync`. You are free to supply your own implementation
+//! of any part.
 //!
 //! # Provided implementations
 //!

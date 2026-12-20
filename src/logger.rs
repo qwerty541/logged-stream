@@ -21,6 +21,9 @@ use std::sync::mpsc;
 /// after the event has been accepted by an implementation of [`EventFilter`] and, for a read or write, its bytes
 /// have been formatted by an implementation of [`BufferFormatter`].
 ///
+/// A `Box<T>` is a logger whenever `T` is one, so you can box a logger of your own as it is or as a
+/// `Box<dyn Logger>`, for example to choose one at runtime.
+///
 /// [`log`]: Logger::log
 /// [`LoggedStream`]: crate::LoggedStream
 /// [`EventFilter`]: crate::EventFilter
@@ -29,7 +32,7 @@ pub trait Logger: Send + 'static {
     fn log(&mut self, record: Record);
 }
 
-impl Logger for Box<dyn Logger> {
+impl<T: Logger + ?Sized> Logger for Box<T> {
     fn log(&mut self, record: Record) {
         (**self).log(record)
     }
@@ -138,12 +141,6 @@ impl Logger for ConsoleLogger {
     }
 }
 
-impl Logger for Box<ConsoleLogger> {
-    fn log(&mut self, record: Record) {
-        (**self).log(record)
-    }
-}
-
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // MemoryStorageLogger
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -192,12 +189,6 @@ impl Logger for MemoryStorageLogger {
         if self.storage.len() > self.max_length {
             let _ = self.storage.pop_front();
         }
-    }
-}
-
-impl Logger for Box<MemoryStorageLogger> {
-    fn log(&mut self, record: Record) {
-        (**self).log(record)
     }
 }
 
@@ -250,12 +241,6 @@ impl Default for ChannelLogger {
 impl Logger for ChannelLogger {
     fn log(&mut self, record: Record) {
         let _ = self.sender.send(record);
-    }
-}
-
-impl Logger for Box<ChannelLogger> {
-    fn log(&mut self, record: Record) {
-        (**self).log(record)
     }
 }
 
@@ -403,11 +388,5 @@ impl Logger for FileLogger {
             ),
         };
         let _ = self.file.write_all(line.as_bytes());
-    }
-}
-
-impl Logger for Box<FileLogger> {
-    fn log(&mut self, record: Record) {
-        (**self).log(record)
     }
 }
