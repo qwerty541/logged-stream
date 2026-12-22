@@ -59,6 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Documented how to write a formatter: the `BufferFormatter` documentation now has an example that formats byte by byte and one that needs the whole buffer, says what `write!` and `format!` cost, with benchmark numbers, and explains which methods a formatter that wraps another one should forward.
 
+### Dependencies
+
+- Updated `env_logger` from 0.11.11 to 0.11.13
+
 ## v0.9.0 (16.11.2026)
 
 ### Added
