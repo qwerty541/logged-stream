@@ -1,8 +1,8 @@
 //! The provided loggers: `ConsoleLogger` (the prefix, the level and the exact line it emits
 //! through the `log` facade), `FileLogger` (the prefix after the timestamp, and whole lines from
-//! concurrent loggers), and the trait bounds. Also that a `Box` of any logger passes every record
-//! on to it. `MemoryStorageLogger` and `ChannelLogger` are tested through `LoggedStream`, in
-//! `stream.rs`.
+//! concurrent loggers), and the trait bounds. Also that a `Box` and an `Arc<Mutex>` of any logger
+//! pass every record on to it, the latter even after the logger has panicked.
+//! `MemoryStorageLogger` and `ChannelLogger` are tested through `LoggedStream`, in `stream.rs`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -18,6 +18,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Barrier;
+use std::sync::Mutex;
 use std::sync::Once;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -334,7 +335,7 @@ fn file_logger_concurrent_loggers_do_not_interleave_lines() {
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Box
+// Box and Arc<Mutex>
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /// A logger that is not one of the provided ones. It sends every record it receives to the test.
@@ -347,8 +348,8 @@ impl Logger for SendingLogger {
 }
 
 #[test]
-fn box_forwards_every_record() {
-    // `log_all` takes any logger, so it calls the `log` of the `Box`. Calling `log` on a `Box`
+fn box_and_arc_mutex_forward_every_record() {
+    // `log_all` takes any logger, so it calls the `log` of the wrapper. Calling `log` on a `Box`
     // directly would compile even if a `Box` were no logger, because the call then goes to the
     // logger inside.
     fn log_all(mut logger: impl Logger, records: &[Record]) {
@@ -364,12 +365,46 @@ fn box_forwards_every_record() {
     let (sender, receiver) = mpsc::channel();
 
     log_all(Box::new(SendingLogger(sender.clone())), &records);
-    let boxed_trait: Box<dyn Logger> = Box::new(SendingLogger(sender));
+    let boxed_trait: Box<dyn Logger> = Box::new(SendingLogger(sender.clone()));
     log_all(boxed_trait, &records);
+    log_all(
+        Arc::new(Mutex::new(SendingLogger(sender.clone()))),
+        &records,
+    );
+    let arc_mutex_trait: Arc<Mutex<dyn Logger>> = Arc::new(Mutex::new(SendingLogger(sender)));
+    log_all(arc_mutex_trait, &records);
 
-    // Each `Box` passed on every record, unchanged and in order.
+    // Each of the four passed on every record, unchanged and in order.
     let received = receiver.try_iter().collect::<Vec<Record>>();
-    assert_eq!(received, [records.clone(), records].concat());
+    assert_eq!(received, vec![records; 4].concat());
+}
+
+/// Panics on the record of an error, and sends every other record to the test.
+struct PanickingLogger(mpsc::Sender<Record>);
+
+impl Logger for PanickingLogger {
+    fn log(&mut self, record: Record) {
+        assert_ne!(record.kind, EventKind::Error);
+        self.0.send(record).unwrap();
+    }
+}
+
+#[test]
+fn arc_mutex_keeps_logging_after_a_panic() {
+    let (sender, receiver) = mpsc::channel();
+    let shared = Arc::new(Mutex::new(PanickingLogger(sender)));
+
+    // The logger panics in another thread, which holds the lock at that moment and so poisons it.
+    let mut logger = Arc::clone(&shared);
+    let error = Record::new(EventKind::Error, String::from("boom"));
+    assert!(thread::spawn(move || logger.log(error)).join().is_err());
+    assert!(shared.is_poisoned());
+
+    // Whoever else shares the logger does not panic too, and still gets its records logged.
+    let mut logger = shared;
+    let read = Record::new(EventKind::Read, String::from("01:02"));
+    logger.log(read.clone());
+    assert_eq!(receiver.try_iter().collect::<Vec<Record>>(), [read]);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -398,6 +433,12 @@ fn send() {
     assert_send::<Box<MemoryStorageLogger>>();
     assert_send::<Box<ChannelLogger>>();
     assert_send::<Box<FileLogger>>();
+
+    assert_send::<Arc<Mutex<dyn Logger>>>();
+    assert_send::<Arc<Mutex<ConsoleLogger>>>();
+    assert_send::<Arc<Mutex<MemoryStorageLogger>>>();
+    assert_send::<Arc<Mutex<ChannelLogger>>>();
+    assert_send::<Arc<Mutex<FileLogger>>>();
 }
 
 #[test]
@@ -410,6 +451,17 @@ fn boxed() {
     assert_logger::<Box<MemoryStorageLogger>>();
     assert_logger::<Box<ChannelLogger>>();
     assert_logger::<Box<FileLogger>>();
+}
+
+#[test]
+fn arc_mutex() {
+    assert_logger::<Arc<Mutex<dyn Logger>>>();
+    // A logger that is not one of the provided ones.
+    assert_logger::<Arc<Mutex<SendingLogger>>>();
+    assert_logger::<Arc<Mutex<ConsoleLogger>>>();
+    assert_logger::<Arc<Mutex<MemoryStorageLogger>>>();
+    assert_logger::<Arc<Mutex<ChannelLogger>>>();
+    assert_logger::<Arc<Mutex<FileLogger>>>();
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! `LoggedStream` filtering: every event kind reaches the filter but only reads and writes
-//! carry bytes, a filter suppresses reads and writes, a read or write is formatted only when a
-//! filter asks for its record or it is logged, and a filter that judges raw bytes sees exactly
-//! the bytes that moved.
+//! carry bytes, a filter suppresses reads and writes, streams share a filter in an `Arc`, a read
+//! or write is formatted only when a filter asks for its record or it is logged, and a filter
+//! that judges raw bytes sees exactly the bytes that moved.
 
 use super::helpers::CountingFilter;
 use super::helpers::CountingFormatter;
@@ -26,6 +26,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::Context;
@@ -72,6 +73,15 @@ impl EventFilter for TlsHandshakes {
             }
             None => event.kind() == EventKind::Drop,
         }
+    }
+}
+
+/// Keeps every event while it is on, and none while it is off.
+struct Switch(AtomicBool);
+
+impl EventFilter for Switch {
+    fn check(&self, _event: &Event<'_>) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -159,6 +169,36 @@ fn write_suppressed_by_filter() {
     stream.write_all(&[0x01, 0x02]).unwrap();
 
     assert!(stream.get_log_records().is_empty());
+}
+
+#[test]
+fn streams_share_a_filter_in_an_arc() {
+    let switch = Arc::new(Switch(AtomicBool::new(true)));
+    let mut streams = [(); 2].map(|()| {
+        LoggedStream::new(
+            Cursor::new(Vec::<u8>::new()),
+            LowercaseHexadecimalFormatter::new_default(),
+            Arc::clone(&switch),
+            MemoryStorageLogger::new(16),
+        )
+    });
+
+    // Switching the filter through the test's own `Arc` reaches both streams, which already use it.
+    for (on, byte) in [(true, 0x01), (false, 0x02), (true, 0x03)] {
+        switch.0.store(on, Ordering::SeqCst);
+        for stream in &mut streams {
+            stream.write_all(&[byte]).unwrap();
+        }
+    }
+
+    for stream in &streams {
+        let records = stream.get_log_records();
+        let messages = records
+            .iter()
+            .map(|record| record.message.as_str())
+            .collect::<Vec<&str>>();
+        assert_eq!(messages, ["01", "03"]);
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -1,6 +1,7 @@
 //! `LoggedStream` basics: bytes pass through unchanged, synchronous and asynchronous reads and
 //! writes are logged with the configured formatter (a flush is not), the memory and channel
-//! loggers' accessors work through the stream, and the trait bounds and `Debug` output.
+//! loggers' accessors work through the stream, streams share a logger in an `Arc<Mutex>`, and the
+//! trait bounds and `Debug` output.
 
 use super::helpers::RecordingWriter;
 use super::helpers::assert_send;
@@ -18,6 +19,10 @@ use std::io::Cursor;
 use std::io::Read;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Barrier;
+use std::sync::Mutex;
+use std::thread;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Construction & transparency
@@ -191,7 +196,7 @@ async fn async_write_logs_write_record() {
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Logger accessors
+// Logger accessors & shared loggers
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #[test]
@@ -227,6 +232,91 @@ fn channel_logger_delivers_records() {
     let record = receiver.recv().unwrap();
     assert_eq!(record.kind, EventKind::Read);
     assert_eq!(record.message, "01:02");
+}
+
+#[test]
+fn streams_share_a_logger_in_an_arc_mutex() {
+    const STREAMS: u8 = 8;
+    const WRITES: u8 = 200;
+
+    let logger = Arc::new(Mutex::new(MemoryStorageLogger::new(10_000)));
+    let barrier = Arc::new(Barrier::new(usize::from(STREAMS)));
+    let mut threads = Vec::new();
+    for id in 0..STREAMS {
+        let mut stream = LoggedStream::new(
+            Cursor::new(Vec::<u8>::new()),
+            LowercaseHexadecimalFormatter::new_default(),
+            DefaultFilter,
+            Arc::clone(&logger),
+        );
+        let barrier = Arc::clone(&barrier);
+        threads.push(thread::spawn(move || {
+            barrier.wait();
+            for number in 0..WRITES {
+                stream.write_all(&[id, number]).unwrap();
+            }
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+
+    // The logger outlives the streams and has every record of each, in the order the stream logged them:
+    // a stream waits for a busy logger instead of losing the record.
+    let records = logger.lock().unwrap().get_log_records();
+    for id in 0..STREAMS {
+        let prefix = format!("{id:02x}:");
+        let logged = records
+            .iter()
+            .map(|record| record.message.as_str())
+            .filter(|message| message.starts_with(&prefix))
+            .collect::<Vec<&str>>();
+        let written = (0..WRITES)
+            .map(|number| format!("{prefix}{number:02x}"))
+            .collect::<Vec<String>>();
+        assert_eq!(logged, written);
+    }
+    let drops = records
+        .iter()
+        .filter(|record| record.kind == EventKind::Drop)
+        .count();
+    assert_eq!(drops, usize::from(STREAMS));
+}
+
+#[tokio::test]
+async fn async_split_stream_logs_into_a_shared_logger() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let logger = Arc::new(Mutex::new(MemoryStorageLogger::new(16)));
+    let (client, mut server) = tokio::io::duplex(64);
+    let (mut read_half, mut write_half) = tokio::io::split(LoggedStream::new(
+        client,
+        LowercaseHexadecimalFormatter::new_default(),
+        DefaultFilter,
+        Arc::clone(&logger),
+    ));
+
+    // Each half moves into a task of its own, and the stream is dropped with the second one.
+    server.write_all(&[0xaa]).await.unwrap();
+    let read = tokio::spawn(async move { read_half.read_u8().await });
+    assert_eq!(read.await.unwrap().unwrap(), 0xaa);
+    let write = tokio::spawn(async move { write_half.write_all(&[0xbb]).await });
+    write.await.unwrap().unwrap();
+
+    let records = logger.lock().unwrap().get_log_records();
+    let logged = records
+        .iter()
+        .map(|record| (record.kind, record.message.as_str()))
+        .collect::<Vec<(EventKind, &str)>>();
+    assert_eq!(
+        logged,
+        [
+            (EventKind::Read, "aa"),
+            (EventKind::Write, "bb"),
+            (EventKind::Drop, "Deallocated."),
+        ]
+    );
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
