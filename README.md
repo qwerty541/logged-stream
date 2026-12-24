@@ -216,7 +216,7 @@ An _event_ (`Event`) is something that happened on the stream, such as a read or
 -   **Filter (`EventFilter`).** Decides which events are logged. It runs on _every_ event kind, including `Shutdown` and `Drop`, and can judge an event by its formatted, human-readable record, the raw bytes of a read or write, or its kind.
 -   **Logger (`Logger`).** The sink that consumes the records of accepted events.
 
-All three of `BufferFormatter`, `EventFilter` and `Logger` are public, `Send + 'static` and object-safe. Each is implemented for a `Box` of any of its implementations, your own included, and for its boxed trait object (such as `Box<dyn Logger>`). `BufferFormatter` is also implemented for `Arc<T>` where `T: Sync`. You are free to supply your own implementation of any part and select one at runtime as a trait object — see [Custom implementations](#custom-implementations).
+All three of `BufferFormatter`, `EventFilter` and `Logger` are public, `Send + 'static` and object-safe. Each is implemented for a `Box` of any of its implementations, your own included, and for its boxed trait object (such as `Box<dyn Logger>`). `BufferFormatter` and `EventFilter` are also implemented for `Arc<T>` where `T: Sync`, and `Logger` for `Arc<std::sync::Mutex<T>>`, so that several streams and your own code can share a formatter, filter or logger. You are free to supply your own implementation of any part and select one at runtime as a trait object — see [Custom implementations](#custom-implementations).
 
 ## Provided implementations
 
