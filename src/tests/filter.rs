@@ -1,7 +1,7 @@
 //! The provided filters: `DefaultFilter`, `EventKindFilter`, the composites `AllFilter` and
 //! `AnyFilter` (empty, nested, child order, formatting once for several children, mixed
-//! formatted and raw children), deciding by kind without formatting, `Box` forwarding, and the
-//! trait bounds and `Debug` output.
+//! formatted and raw children, a child shared in an `Arc`), deciding by kind without formatting,
+//! `Box` and `Arc` forwarding, and the trait bounds and `Debug` output.
 
 use super::helpers::CountingFilter;
 use super::helpers::CountingFormatter;
@@ -39,6 +39,10 @@ impl EventFilter for FirstByteFilter {
             Some(bytes) => bytes.first() == Some(&self.0),
             None => true,
         }
+    }
+
+    fn fmt_debug(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FirstByteFilter({:#04x})", self.0)
     }
 }
 
@@ -293,24 +297,63 @@ fn provided_filters_decide_by_kind_without_formatting() {
 }
 
 #[test]
-fn box_forwards_check() {
+fn box_and_arc_forward_every_method() {
+    // `assert_forwards` takes any filter, so it calls the methods of the wrapper. Calling them on a `Box` or
+    // an `Arc` directly would compile even if it were no filter, because the calls then go to the filter inside.
+    fn assert_forwards(filter: impl EventFilter) {
+        let formatter = LowercaseHexadecimalFormatter::new_default();
+        // The filter decides on the raw bytes, so each wrapper has to hand on the event it was given.
+        assert!(filter.check(&Event::read(&[0x16, 0x03], &formatter)));
+        assert!(!filter.check(&Event::read(&[0x17, 0x03], &formatter)));
+        // The provided `fmt_debug` would give "UnknownFilter".
+        let debug_str = format!("{:?}", EventFilterDebug(&filter));
+        assert_eq!(debug_str, "FirstByteFilter(0x16)");
+    }
+
+    assert_forwards(Box::new(FirstByteFilter(0x16)));
+    let boxed_trait: Box<dyn EventFilter> = Box::new(FirstByteFilter(0x16));
+    let double_boxed: Box<Box<dyn EventFilter>> = Box::new(boxed_trait);
+    assert_forwards(double_boxed);
+    assert_forwards(Arc::new(FirstByteFilter(0x16)));
+    let arc_trait: Arc<dyn EventFilter + Sync> = Arc::new(FirstByteFilter(0x16));
+    assert_forwards(arc_trait);
+}
+
+#[test]
+fn composites_share_a_child_in_an_arc() {
+    // `AllFilter` and `AnyFilter` are not `Sync`, so an `Arc` of one is no filter, but they can share a child.
+    let shared = Arc::new(FirstByteFilter(0x16));
+    let all = AllFilter::new(vec![
+        Box::new(Arc::clone(&shared)),
+        Box::new(EventKindFilter::new(&[EventKind::Read])),
+    ]);
+    let any = AnyFilter::new(vec![
+        Box::new(shared),
+        Box::new(EventKindFilter::new(&[EventKind::Read])),
+    ]);
+
+    // Every combination of what the two children say. The shared one decides on the raw bytes, so the
+    // composites and the wrappers in between have to hand on the event they were given.
     let formatter = LowercaseHexadecimalFormatter::new_default();
-    let handshake = Event::read(&[0x16, 0x03], &formatter);
-    let application_data = Event::read(&[0x17, 0x03], &formatter);
+    for (event, both, either) in [
+        (Event::read(&[0x16, 0x03], &formatter), true, true),
+        (Event::write(&[0x16, 0x03], &formatter), false, true),
+        (Event::read(&[0x17, 0x03], &formatter), false, true),
+        (Event::write(&[0x17, 0x03], &formatter), false, false),
+    ] {
+        assert_eq!(all.check(&event), both, "{event:?}");
+        assert_eq!(any.check(&event), either, "{event:?}");
+    }
 
-    // The filter decides on the raw bytes, so each wrapper has to hand on the event it was given.
-    let boxed: Box<dyn EventFilter> = Box::new(FirstByteFilter(0x16));
-    assert!(boxed.check(&handshake));
-    assert!(!boxed.check(&application_data));
-
-    let double_boxed: Box<Box<dyn EventFilter>> = Box::new(boxed);
-    assert!(!double_boxed.check(&application_data));
-
-    // Composite children are boxed too.
-    let all = AllFilter::new(vec![Box::new(FirstByteFilter(0x16))]);
-    assert!(!all.check(&application_data));
-    let any = AnyFilter::new(vec![Box::new(FirstByteFilter(0x16))]);
-    assert!(!any.check(&application_data));
+    let children = "[FirstByteFilter(0x16), EventKindFilter { allowed_kinds: [Read] }]";
+    assert_eq!(
+        format!("{all:?}"),
+        format!("AllFilter {{ filters: {children} }}")
+    );
+    assert_eq!(
+        format!("{any:?}"),
+        format!("AnyFilter {{ filters: {children} }}")
+    );
 }
 
 #[test]
@@ -440,6 +483,16 @@ fn boxed() {
 }
 
 #[test]
+fn arc() {
+    assert_event_filter::<Arc<dyn EventFilter + Sync>>();
+    // A filter that is not one of the provided ones.
+    assert_event_filter::<Arc<FirstByteFilter>>();
+    // Not `AllFilter` and `AnyFilter`: their children do not have to be `Sync`, so they are not either.
+    assert_event_filter::<Arc<EventKindFilter>>();
+    assert_event_filter::<Arc<DefaultFilter>>();
+}
+
+#[test]
 fn send() {
     assert_send::<EventKindFilter>();
     assert_send::<DefaultFilter>();
@@ -451,6 +504,10 @@ fn send() {
     assert_send::<Box<DefaultFilter>>();
     assert_send::<Box<AllFilter>>();
     assert_send::<Box<AnyFilter>>();
+
+    assert_send::<Arc<dyn EventFilter + Sync>>();
+    assert_send::<Arc<EventKindFilter>>();
+    assert_send::<Arc<DefaultFilter>>();
 }
 
 #[test]

@@ -2,6 +2,7 @@ use crate::Event;
 use crate::EventKind;
 use itertools::Itertools;
 use std::fmt;
+use std::sync::Arc;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Trait
@@ -104,8 +105,61 @@ use std::fmt;
 ///
 /// # Wrapping other filters
 ///
-/// A filter that wraps or combines others should hand them the [`Event`] it was given, as `Box`, [`AllFilter`] and
-/// [`AnyFilter`] do, so that a read or write is formatted at most once however many of them ask for its record.
+/// A filter that wraps or combines others should hand them the [`Event`] it was given, as `Box`, `Arc`, [`AllFilter`]
+/// and [`AnyFilter`] do, so that a read or write is formatted at most once however many of them ask for its record.
+///
+/// # Wrapping in a `Box` or an `Arc`
+///
+/// A `Box<T>` is a filter whenever `T` is one, so you can box a filter of your own as it is or as a
+/// `Box<dyn EventFilter>`, for example to choose one at runtime.
+///
+/// An `Arc<T>` is a filter whenever `T` is one and is `Sync`, so several streams can share a filter. If the filter
+/// keeps its state in an atomic or behind a lock, your program can also change it while the streams use it. This one
+/// switches the logging of reads and writes on and off:
+///
+/// ```
+/// use logged_stream::Event;
+/// use logged_stream::EventFilter;
+/// use logged_stream::LoggedStream;
+/// use logged_stream::LowercaseHexadecimalFormatter;
+/// use logged_stream::MemoryStorageLogger;
+/// use std::io::Write;
+/// use std::sync::Arc;
+/// use std::sync::atomic::AtomicBool;
+/// use std::sync::atomic::Ordering;
+///
+/// /// Keeps reads and writes only while it is on, and every other event always.
+/// struct PayloadSwitch(AtomicBool);
+///
+/// impl EventFilter for PayloadSwitch {
+///     fn check(&self, event: &Event<'_>) -> bool {
+///         event.bytes().is_none() || self.0.load(Ordering::Relaxed)
+///     }
+/// }
+///
+/// let switch = Arc::new(PayloadSwitch(AtomicBool::new(false)));
+/// let mut stream = LoggedStream::new(
+///     Vec::new(),
+///     LowercaseHexadecimalFormatter::new_default(),
+///     Arc::clone(&switch),
+///     MemoryStorageLogger::new(16),
+/// );
+///
+/// stream.write_all(&[0x01])?; // rejected
+/// switch.0.store(true, Ordering::Relaxed);
+/// stream.write_all(&[0x02])?; // logged
+///
+/// let records = stream.get_log_records();
+/// assert_eq!(records.len(), 1);
+/// assert_eq!(records[0].message, "02");
+/// # Ok::<(), std::io::Error>(())
+/// ```
+///
+/// `T` must be `Sync` because `EventFilter` requires `Send`, and `Arc<T>` is `Send` only when `T: Send + Sync`. For a
+/// trait object, write `Arc<dyn EventFilter + Sync>`; a plain `Arc<dyn EventFilter>` does **not** implement
+/// `EventFilter`. Neither does an `Arc` of an [`AllFilter`] or [`AnyFilter`], which are not `Sync` because the filters
+/// inside them do not have to be. Give each stream an [`AllFilter`] or [`AnyFilter`] of its own instead, and share the
+/// filters inside, for example with `AllFilter::new(vec![Box::new(Arc::clone(&switch))])`.
 ///
 /// [`check`]: EventFilter::check
 /// [`LoggedStream`]: crate::LoggedStream
@@ -131,6 +185,16 @@ pub trait EventFilter: Send + 'static {
 }
 
 impl<T: EventFilter + ?Sized> EventFilter for Box<T> {
+    fn check(&self, event: &Event<'_>) -> bool {
+        (**self).check(event)
+    }
+
+    fn fmt_debug(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt_debug(f)
+    }
+}
+
+impl<T: EventFilter + ?Sized + Sync> EventFilter for Arc<T> {
     fn check(&self, event: &Event<'_>) -> bool {
         (**self).check(event)
     }

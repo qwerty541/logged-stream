@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Implemented `EventFilter` for `Arc<T>` where `T: EventFilter + ?Sized + Sync`, as is already the case for `BufferFormatter`. Several streams can now share one filter. If it is a filter of your own that keeps its state in an atomic or behind a lock, your program can also change it while the streams use it, for example to switch the logging of reads and writes on and off. `AllFilter` and `AnyFilter` are not `Sync`, so share the filters inside them instead.
+- Implemented `Logger` for `Arc<Mutex<T>>` where `T: Logger + ?Sized`, with the `Mutex` of the standard library. Your program can now keep hold of a logger that a stream uses, for example to read the records of a `MemoryStorageLogger` after the stream has been moved into a library, split or dropped. Several streams can share one logger, too. The `Logger` documentation has an example and says what to avoid while you hold the lock.
+
 ### Changed
 
 - **Breaking:** `BufferFormatter::format_byte` now appends the text of a byte to the message instead of returning it, so formatting a buffer no longer allocates a `String` for every byte. Its signature is now `fn format_byte(&self, byte: u8, output: &mut String)`. The other two methods keep their signatures: `get_separator` is still required, and `format_buffer` is still provided.

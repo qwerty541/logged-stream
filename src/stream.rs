@@ -47,9 +47,10 @@ use tokio::io as tokio_io;
 ///
 /// All three of [`BufferFormatter`], [`EventFilter`] and [`Logger`] are public, `Send + 'static`
 /// and object-safe. Each is implemented for a `Box` of any of its implementations, your own
-/// included, and for its boxed trait object (such as `Box<dyn Logger>`). [`BufferFormatter`] is
-/// also implemented for `Arc<T>` where `T: Sync`. You are free to supply your own implementation
-/// of any part.
+/// included, and for its boxed trait object (such as `Box<dyn Logger>`). [`BufferFormatter`] and
+/// [`EventFilter`] are also implemented for `Arc<T>` where `T: Sync`, and [`Logger`] for
+/// `Arc<std::sync::Mutex<T>>`, so that several streams and your own code can share a formatter,
+/// filter or logger. You are free to supply your own implementation of any part.
 ///
 /// # Provided implementations
 ///

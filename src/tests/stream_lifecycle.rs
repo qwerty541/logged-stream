@@ -1,5 +1,5 @@
-//! `LoggedStream` lifecycle events: the manual `Open` marker (`log_open`), the `Drop` event and
-//! the `Shutdown` event of an asynchronous shutdown.
+//! `LoggedStream` lifecycle events: the manual `Open` marker (`log_open`), the `Drop` event, also
+//! while a panic unwinds, and the `Shutdown` event of an asynchronous shutdown.
 
 use crate::ChannelLogger;
 use crate::DefaultFilter;
@@ -9,6 +9,10 @@ use crate::LoggedStream;
 use crate::LowercaseHexadecimalFormatter;
 use crate::MemoryStorageLogger;
 use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::thread;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Manual Open marker (log_open)
@@ -83,6 +87,35 @@ fn drop_logs_drop_record() {
         .expect("dropping the stream should log a record");
     assert_eq!(record.kind, EventKind::Drop);
     assert_eq!(record.message, "Deallocated.");
+}
+
+#[test]
+fn drop_while_panicking_logs_into_a_shared_logger() {
+    let logger = Arc::new(Mutex::new(MemoryStorageLogger::new(16)));
+    let stream = LoggedStream::new(
+        Cursor::new(Vec::<u8>::new()),
+        LowercaseHexadecimalFormatter::new_default(),
+        DefaultFilter,
+        Arc::clone(&logger),
+    );
+
+    // The failing assertion holds the lock while it panics, which poisons the lock. The thread then drops
+    // the stream, which logs. If that panicked too, the whole test program would abort.
+    let shared = Arc::clone(&logger);
+    let result = thread::spawn(move || {
+        let _stream = stream;
+        assert_eq!(shared.lock().unwrap().get_log_records().len(), 1);
+    })
+    .join();
+    assert!(result.is_err());
+    assert!(logger.is_poisoned());
+
+    let records = logger
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_log_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, EventKind::Drop);
 }
 
 #[tokio::test]

@@ -7,6 +7,9 @@ use std::io::Write;
 use std::io::{self};
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::mpsc;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -21,10 +24,61 @@ use std::sync::mpsc;
 /// after the event has been accepted by an implementation of [`EventFilter`] and, for a read or write, its bytes
 /// have been formatted by an implementation of [`BufferFormatter`].
 ///
+/// # Wrapping in a `Box` or an `Arc<Mutex>`
+///
 /// A `Box<T>` is a logger whenever `T` is one, so you can box a logger of your own as it is or as a
 /// `Box<dyn Logger>`, for example to choose one at runtime.
 ///
+/// An `Arc<Mutex<T>>`, with the [`Mutex`] of the standard library, is a logger whenever `T` is one. It lets your
+/// program keep hold of a logger, for example to read the records after the stream has been moved, split or dropped:
+///
+/// ```
+/// use logged_stream::DefaultFilter;
+/// use logged_stream::EventKind;
+/// use logged_stream::LoggedStream;
+/// use logged_stream::LowercaseHexadecimalFormatter;
+/// use logged_stream::MemoryStorageLogger;
+/// use std::io::Write;
+/// use std::sync::Arc;
+/// use std::sync::Mutex;
+///
+/// /// Stands for a library that takes ownership of the stream, such as a database client.
+/// fn run_client(mut stream: impl Write) {
+///     stream.write_all(&[0x01, 0x02]).unwrap();
+/// }
+///
+/// let logger = Arc::new(Mutex::new(MemoryStorageLogger::new(16)));
+/// run_client(LoggedStream::new(
+///     Vec::new(),
+///     LowercaseHexadecimalFormatter::new_default(),
+///     DefaultFilter,
+///     Arc::clone(&logger),
+/// ));
+///
+/// // The stream is gone, but its records are not.
+/// let records = logger.lock().unwrap().get_log_records();
+/// assert_eq!(records.len(), 2);
+/// assert_eq!(records[0].message, "01:02");
+/// assert_eq!(records[1].kind, EventKind::Drop);
+/// ```
+///
+/// Several streams can share a logger this way too. Their records are then mixed, and a [`Record`] does not say which
+/// stream it comes from. To tell the streams apart, give each its own [`ConsoleLogger`] or [`FileLogger`] with a
+/// prefix instead.
+///
+/// A stream locks the logger only while it logs a record, but it also does so when it is dropped. Do not use or drop
+/// the stream while you hold the lock yourself, because it would wait for you forever. So take what you need from the
+/// logger in a `let` statement of its own, as above. Elsewhere, the lock can be held for longer than it looks: in the
+/// header of a `for`, `while let`, `match` or `if let`, until the body has run, and in the last expression of a
+/// function or block, before edition 2024, until its variables have been dropped.
+///
+/// If something panics while it holds the lock, the streams keep logging. From then on, your own call of [`lock`]
+/// returns a [`PoisonError`], which still gives you access to the logger.
+///
+/// An `Arc<T>` alone is not a logger: [`log`] takes `&mut self`, and an `Arc` only gives shared access.
+///
 /// [`log`]: Logger::log
+/// [`lock`]: Mutex::lock
 /// [`LoggedStream`]: crate::LoggedStream
 /// [`EventFilter`]: crate::EventFilter
 /// [`BufferFormatter`]: crate::BufferFormatter
@@ -35,6 +89,17 @@ pub trait Logger: Send + 'static {
 impl<T: Logger + ?Sized> Logger for Box<T> {
     fn log(&mut self, record: Record) {
         (**self).log(record)
+    }
+}
+
+impl<T: Logger + ?Sized> Logger for Arc<Mutex<T>> {
+    fn log(&mut self, record: Record) {
+        // Log even if a panic has poisoned the lock. To panic here as well would spread that panic to every
+        // stream that shares the logger. It could also abort the program, because a stream logs when it is
+        // dropped, and it may be dropped because its thread is already panicking.
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .log(record)
     }
 }
 
@@ -150,7 +215,9 @@ impl Logger for ConsoleLogger {
 /// This implementation of the [`Logger`] trait writes log records ([`Record`]) into an inner collection
 /// ([`collections::VecDeque`]). The length of the inner collection is limited by a number provided during
 /// structure construction. You can retrieve accumulated log records from the inner collection using the
-/// [`get_log_records`] method and clear the inner collection using the [`clear_log_records`] method.
+/// [`get_log_records`] method and clear the inner collection using the [`clear_log_records`] method. To do so after
+/// the stream has been moved, split or dropped, give the stream an `Arc<Mutex<MemoryStorageLogger>>`, as the
+/// documentation of [`Logger`] shows.
 ///
 /// [`VecDeque`]: collections::VecDeque
 /// [`get_log_records`]: MemoryStorageLogger::get_log_records
