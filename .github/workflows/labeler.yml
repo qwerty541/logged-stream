@@ -1,7 +1,10 @@
 name: labeler
 
+# Not `pull_request_target`, although the action's README suggests it: since December 2, 2026,
+# GitHub blocks that event in public repositories by default. The price is that pull requests
+# from forks stay unlabeled, see the `if` below.
 on:
-  - pull_request_target
+  - pull_request
 
 permissions:
   actions: none
@@ -23,6 +26,8 @@ permissions:
 
 jobs:
   triage:
+    # A pull request from a fork gets a read-only token, with which the action can only fail.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
