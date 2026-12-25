@@ -1,7 +1,8 @@
 //! The provided loggers: `ConsoleLogger` (the prefix, the level and the exact line it emits
 //! through the `log` facade), `FileLogger` (the prefix after the timestamp, and whole lines from
-//! concurrent loggers), and the trait bounds. `MemoryStorageLogger` and `ChannelLogger` are
-//! tested through `LoggedStream`, in `stream.rs`.
+//! concurrent loggers), and the trait bounds. Also that a `Box` of any logger passes every record
+//! on to it. `MemoryStorageLogger` and `ChannelLogger` are tested through `LoggedStream`, in
+//! `stream.rs`.
 
 use super::helpers::assert_send;
 use super::helpers::assert_unpin;
@@ -20,6 +21,7 @@ use std::sync::Barrier;
 use std::sync::Once;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::thread;
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -332,6 +334,45 @@ fn file_logger_concurrent_loggers_do_not_interleave_lines() {
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Box
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+/// A logger that is not one of the provided ones. It sends every record it receives to the test.
+struct SendingLogger(mpsc::Sender<Record>);
+
+impl Logger for SendingLogger {
+    fn log(&mut self, record: Record) {
+        self.0.send(record).unwrap();
+    }
+}
+
+#[test]
+fn box_forwards_every_record() {
+    // `log_all` takes any logger, so it calls the `log` of the `Box`. Calling `log` on a `Box`
+    // directly would compile even if a `Box` were no logger, because the call then goes to the
+    // logger inside.
+    fn log_all(mut logger: impl Logger, records: &[Record]) {
+        for record in records {
+            logger.log(record.clone());
+        }
+    }
+
+    let records = [
+        Record::new(EventKind::Read, String::from("01:02")),
+        Record::new(EventKind::Error, String::from("boom")),
+    ];
+    let (sender, receiver) = mpsc::channel();
+
+    log_all(Box::new(SendingLogger(sender.clone())), &records);
+    let boxed_trait: Box<dyn Logger> = Box::new(SendingLogger(sender));
+    log_all(boxed_trait, &records);
+
+    // Each `Box` passed on every record, unchanged and in order.
+    let received = receiver.try_iter().collect::<Vec<Record>>();
+    assert_eq!(received, [records.clone(), records].concat());
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Trait assertions
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -362,6 +403,9 @@ fn send() {
 #[test]
 fn boxed() {
     assert_logger::<Box<dyn Logger>>();
+    assert_logger::<Box<dyn Logger + Sync>>();
+    // A logger that is not one of the provided ones.
+    assert_logger::<Box<SendingLogger>>();
     assert_logger::<Box<ConsoleLogger>>();
     assert_logger::<Box<MemoryStorageLogger>>();
     assert_logger::<Box<ChannelLogger>>();
