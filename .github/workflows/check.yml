@@ -82,7 +82,10 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu, macos, windows]
+        # GitHub actions wait forever for macos runners to start the job which cause
+        # recurring CI failures on each PR, as we have for Dec 25, 2026. So it is disabled for now.
+        # os: [ubuntu, macos, windows]
+        os: [ubuntu, windows]
         rust: [stable, beta, nightly]
 
     steps:
@@ -160,7 +163,7 @@ jobs:
 
       # Prebuilt binary, so the runner downloads rather than compiles it.
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-llvm-cov
 
@@ -228,7 +231,7 @@ jobs:
             ${{ runner.os }}-rustup-toolchains-
 
       - name: Install cargo-msrv
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-msrv
 
